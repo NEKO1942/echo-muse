@@ -80,6 +80,7 @@ import kotlinx.coroutines.withContext
 import jp.nuits.echomuse.service.CallPhase
 import jp.nuits.echomuse.service.CommandPermissions
 import jp.nuits.echomuse.service.EchoMuseRuntime
+import jp.nuits.echomuse.service.LocalCommandStatus
 import jp.nuits.echomuse.service.EchoMuseService
 import jp.nuits.echomuse.service.EchoMuseUiState
 import jp.nuits.echomuse.service.ErrorSeverity
@@ -2160,7 +2161,10 @@ class MainActivity : Activity() {
         val soundPlaying = st.isSoundEffectPlayingInCall
         val countdown = st.callPhase == CallPhase.LISTENING && !soundPlaying && st.hangupSeconds > 0
         callHeaderText.setTextColor(if (countdown) 0xFFFFD38A.toInt() else mint)
-        callHeaderText.text = when (st.callPhase) {
+        callHeaderText.text = when {
+            st.localCommandStatus == LocalCommandStatus.LISTENING -> getString(R.string.local_command_listening)
+            st.localCommandStatus == LocalCommandStatus.CHECKING -> getString(R.string.local_command_checking)
+            else -> when (st.callPhase) {
             CallPhase.CONNECTING -> getString(R.string.call_phase_connecting)
             CallPhase.WAKING_VM -> getString(R.string.call_phase_waking)
             CallPhase.LISTENING -> when {
@@ -2171,6 +2175,7 @@ class MainActivity : Activity() {
             CallPhase.THINKING -> getString(R.string.call_phase_thinking)
             CallPhase.SPEAKING -> getString(R.string.call_phase_speaking, st.museName)
             CallPhase.IDLE -> ""
+            }
         }
         // TextureView only creates its surface while VISIBLE, so a cover hides it until live video starts.
         val live = st.videoCallEnabled && st.liveVideoActive

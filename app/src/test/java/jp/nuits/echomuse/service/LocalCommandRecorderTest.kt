@@ -28,11 +28,12 @@ class LocalCommandRecorderTest {
     @Test
     fun noSpeechStillFinishesAfterWaitWindowAndKeepsAudio() {
         val r = LocalCommandRecorder()
-        val s = feed(r, tone(15), 80)
+        assertEquals(LocalCommandRecordState.RECORDING, feed(r, tone(15), 80)) // 3.2 s: still listening
+        val s = feed(r, tone(15), 60)
         assertEquals(LocalCommandRecordState.DONE, s)
         assertFalse(r.speechStarted)
-        assertTrue(r.elapsedMs in 3_000L..3_040L)
-        assertTrue(durationMs(r.pcm16k()) >= 3_000L)
+        assertTrue(r.elapsedMs in 5_500L..5_540L)
+        assertTrue(durationMs(r.pcm16k()) >= 5_500L)
     }
 
     @Test
@@ -41,8 +42,8 @@ class LocalCommandRecorderTest {
         feed(r, tone(15), 10)
         feed(r, tone(4000), 25) // 1 s command
         assertTrue(r.speechStarted)
-        assertEquals(LocalCommandRecordState.RECORDING, feed(r, tone(15), 12)) // 480 ms
-        assertEquals(LocalCommandRecordState.DONE, feed(r, tone(15), 3)) // 600 ms
+        assertEquals(LocalCommandRecordState.RECORDING, feed(r, tone(15), 15)) // 600 ms
+        assertEquals(LocalCommandRecordState.DONE, feed(r, tone(15), 2)) // 680 ms
         assertTrue(r.elapsedMs < 2_200L)
     }
 
@@ -57,17 +58,17 @@ class LocalCommandRecorderTest {
     @Test
     fun continuousSpeechStopsAtMaxLength() {
         val r = LocalCommandRecorder()
-        val s = feed(r, tone(4000), 120)
+        val s = feed(r, tone(4000), 170)
         assertEquals(LocalCommandRecordState.DONE, s)
-        assertTrue(r.elapsedMs in 4_500L..4_540L)
+        assertTrue(r.elapsedMs in 6_500L..6_540L)
     }
 
     @Test
     fun preRollIsIncluded() {
         val r = LocalCommandRecorder()
         r.addPreRoll(List(7) { tone(15) })
-        feed(r, tone(15), 75)
+        feed(r, tone(15), 140)
         assertEquals(LocalCommandRecordState.DONE, r.state)
-        assertTrue(durationMs(r.pcm16k()) >= 3_000L + 280L - 40L)
+        assertTrue(durationMs(r.pcm16k()) >= 5_500L + 280L - 40L)
     }
 }

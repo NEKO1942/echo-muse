@@ -923,6 +923,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         _state.update {
             it.copy(
                 callPhase = CallPhase.CONNECTING,
+                localCommandStatus = LocalCommandStatus.LISTENING,
                 transcriptText = "",
                 errorSeverity = ErrorSeverity.NONE,
                 errorMessage = "",
@@ -930,7 +931,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
         val seq = localCommandSeq
         scope.launch {
-            delay(4_800L)
+            // Safety net slightly longer than LocalCommandRecorder.maxMs (6.5 s).
+            delay(7_000L)
             if (localCommandModeActive && seq == localCommandSeq) finishLocalCommandRecording(seq)
         }
     }
@@ -946,7 +948,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (wasActive) {
             Log.i("EchoMuse", "Local command listening mode cancelled: $reason")
             _state.update {
-                if (!isCallActive && it.callPhase == CallPhase.CONNECTING) it.copy(callPhase = CallPhase.IDLE) else it
+                if (!isCallActive && it.callPhase == CallPhase.CONNECTING) {
+                    it.copy(callPhase = CallPhase.IDLE, localCommandStatus = LocalCommandStatus.NONE)
+                } else it.copy(localCommandStatus = LocalCommandStatus.NONE)
             }
         }
     }
@@ -957,6 +961,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             if (!localCommandModeActive || seq != localCommandSeq) return
             rec = localCommandRecorder ?: return
             localCommandRecorder = null
+        }
+        _state.update {
+            if (it.localCommandStatus == LocalCommandStatus.LISTENING) it.copy(localCommandStatus = LocalCommandStatus.CHECKING) else it
         }
         val pcm = rec.pcm16k()
         val matched = withContext(Dispatchers.IO) {
@@ -981,7 +988,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             speakLocalCommandReply(matched.reply.ifBlank { DEFAULT_WOL_REPLY })
         } else {
             _state.update {
-                if (!isCallActive && it.callPhase == CallPhase.CONNECTING) it.copy(callPhase = CallPhase.IDLE) else it
+                if (!isCallActive && it.callPhase == CallPhase.CONNECTING) {
+                    it.copy(callPhase = CallPhase.IDLE, localCommandStatus = LocalCommandStatus.NONE)
+                } else it.copy(localCommandStatus = LocalCommandStatus.NONE)
             }
         }
     }
@@ -992,6 +1001,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         _state.update {
             it.copy(
                 callPhase = CallPhase.SPEAKING,
+                localCommandStatus = LocalCommandStatus.NONE,
                 transcriptText = reply,
                 errorSeverity = ErrorSeverity.NONE,
                 errorMessage = "",

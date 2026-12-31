@@ -15,9 +15,9 @@ internal enum class LocalCommandRecordState { RECORDING, DONE }
  */
 internal class LocalCommandRecorder(
     private val sampleRateHz: Int = 24_000,
-    private val speechWaitMs: Long = 3_000L,
-    private val trailingSilenceMs: Long = 600L,
-    private val maxMs: Long = 4_500L,
+    private val speechWaitMs: Long = 5_500L,
+    private val trailingSilenceMs: Long = 680L,
+    private val maxMs: Long = 6_500L,
     private val absoluteSpeechRms: Double = 350.0,
 ) {
     private val frames = ArrayList<ByteArray>()

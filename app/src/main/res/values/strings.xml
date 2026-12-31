@@ -99,6 +99,8 @@
     <string name="call_mode_video_live">Video call  •  LIVE</string>
     <string name="call_mode_video">Video call</string>
     <string name="call_phase_connecting">Connecting</string>
+    <string name="local_command_listening">Listening…</string>
+    <string name="local_command_checking">Checking…</string>
     <string name="call_phase_waking">Starting up (usually 5–15s)</string>
     <string name="call_phase_countdown">Ending in %1$ds — speak to continue</string>
     <string name="call_phase_listening">Listening</string>

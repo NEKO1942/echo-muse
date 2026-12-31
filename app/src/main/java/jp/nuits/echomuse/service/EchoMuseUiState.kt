@@ -17,6 +17,12 @@ enum class CallPhase {
     SPEAKING,
 }
 
+enum class LocalCommandStatus {
+    NONE,
+    LISTENING,
+    CHECKING,
+}
+
 enum class ErrorSeverity {
     NONE,
     NETWORK_WARNING,
@@ -54,6 +60,8 @@ data class EchoMuseUiState(
     val micRms: Int = 0,
     val lastWakeScore: Float = 0f,
     val callPhase: CallPhase = CallPhase.IDLE,
+    /** Status of the local command mode started by "アレクサ"; NONE during normal Muse calls. */
+    val localCommandStatus: LocalCommandStatus = LocalCommandStatus.NONE,
     val soundEffectActive: Boolean = false,
     val transcriptText: String = "",
     val hangupSeconds: Int = 0,

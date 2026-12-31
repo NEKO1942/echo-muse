@@ -98,6 +98,8 @@
     <string name="call_mode_video_live">映像通話  •  LIVE</string>
     <string name="call_mode_video">映像通話</string>
     <string name="call_phase_connecting">接続中</string>
+    <string name="local_command_listening">聴いています…</string>
+    <string name="local_command_checking">確認中…</string>
     <string name="call_phase_waking">起動しています（通常5〜15秒）</string>
     <string name="call_phase_countdown">あと%1$d秒で終了　話すと続きます</string>
     <string name="call_phase_listening">聞いています</string>
