@@ -18,10 +18,18 @@ object LocalAvatarAssets {
     private const val LOCAL_DIR = "custom_avatar_v1"
 
     private const val STILL = "still.png"
-    private const val IDLE = "idle.mp4"
+    const val IDLE = "idle.mp4"
     private const val SPEAKING = "speaking.mp4"
     private const val WORKING = "working.mp4"
     private const val WAKING = "waking.mp4"
+
+    const val IDLE_TEA = "idle_tea.mp4"
+    const val IDLE_READ = "idle_read.mp4"
+    const val IDLE_SLEEPY = "idle_sleepy.mp4"
+    const val IDLE_BIRD = "idle_bird.mp4"
+
+    /** Extra standby motions rotated in by [IdleMotionRotator] while the avatar is idle. */
+    val IDLE_VARIANTS: List<String> = listOf(IDLE_TEA, IDLE_READ, IDLE_SLEEPY, IDLE_BIRD)
 
     data class Files(
         val stillFile: File,
@@ -29,6 +37,8 @@ object LocalAvatarAssets {
         val speakingClip: File,
         val workingClip: File,
         val wakingClip: File,
+        /** Standby idle variants keyed by file name (see [IDLE_VARIANTS]). */
+        val idleVariantClips: Map<String, File> = emptyMap(),
     ) {
         /**
          * View of this avatar as [AvatarAssets], so the existing still cache and clip player
@@ -43,6 +53,9 @@ object LocalAvatarAssets {
             workingClip = workingClip,
             ownerKey = LOCAL_DIR,
         )
+
+        /** Base idle or one of the standby variants by file name; falls back to base idle. */
+        fun idleClipFor(name: String): File = if (name == IDLE) idleClip else idleVariantClips[name] ?: idleClip
     }
 
     /** Unpacks the bundled avatar and returns its files, or null if unpacking failed. */
@@ -59,6 +72,7 @@ object LocalAvatarAssets {
                 speakingClip = unpack(context, dir, SPEAKING),
                 workingClip = unpack(context, dir, WORKING),
                 wakingClip = unpack(context, dir, WAKING),
+                idleVariantClips = IDLE_VARIANTS.associateWith { unpack(context, dir, it) },
             )
         } catch (e: Exception) {
             Log.w(TAG, "Could not unpack bundled avatar", e)

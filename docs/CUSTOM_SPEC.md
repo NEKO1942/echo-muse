@@ -129,8 +129,13 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
     - `speaking.mp4`（発話中: 1.2秒、口パク＋まばたき）
     - `working.mp4`（思考中: 1.5秒、考え中表情＋右上の金色 `...`）
     - `waking.mp4`（接続・起動中: 1.4秒、閉眼→半開き→開眼）
+    - `idle_tea.mp4`（待機バリエーション・お茶: 3.6秒、目を閉じて微笑みながら紅茶を飲む＋湯気）
+    - `idle_read.mp4`（待機バリエーション・読書: 3.6秒、本を読みながら金色のきらめき）
+    - `idle_sleepy.mp4`（待機バリエーション・うとうと: 4.0秒、眠そうな半目＋ゆっくりした頷き＋右上の `z` / `Z`）
+    - `idle_bird.mp4`（待機バリエーション・小鳥: 3.2秒、肩にシマエナガ＋金色の `♪`）
   - `app/src/main/java/jp/nuits/echomuse/ui/LocalAvatarAssets.kt`
   - `app/src/main/java/jp/nuits/echomuse/ui/MainActivity.kt`
+  - `app/src/main/java/jp/nuits/echomuse/ui/IdleMotionRotator.kt`（待機モーション自動ローテーションの状態管理）
 - **動画仕様（Echo Show 5 ハードウェアデコーダ互換）**:
   - 解像度: `384 × 384`、背景色: 純白 `#FFFFFF`（白背景の円形カードに継ぎ目なく溶け込む）
   - コーデック: H.264 Constrained Baseline / Level 3.0 / `yuv420p` / `30 fps` / `-movflags +faststart` / 無音（`-an`）
@@ -138,7 +143,14 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
   - `LocalAvatarAssets.load(context)` が `assets/avatar/*` を `filesDir/custom_avatar_v1` に展開（ファイル未存在またはサイズ変更時のみ上書きコピー）。
   - `MainActivity.kt` の待機画面（エラーなし時）および音声通話画面（`!videoCallEnabled` 時）でローカルアバターを優先表示。
   - 通話フェーズに応じて動画を自動切り替え（`CONNECTING`/`WAKING_VM`→`waking`、`THINKING`→`working`、`SPEAKING`→`speaking`、`LISTENING`/`IDLE`→`idle`）。
-- **アバター差し替え方法**: `app/src/main/assets/avatar/` の5ファイルを同仕様で置き換えて再ビルド＆インストールするだけで反映される（サイズが変われば自動で再展開される）。
+- **待機モーションの自動ローテーション**:
+  - 通常の待機画面でアイドル表示中（写真／動画スライドショー中・Muse 休止中画面・エラー表示中を除く）に、`IdleMotionRotator` が待機モーションを自動で切り替える。
+  - 流れ: 基本の `idle.mp4` を約12〜16秒 → 4種類のバリエーション（`idle_tea` / `idle_read` / `idle_sleepy` / `idle_bird`）からランダムに1つを約10〜12秒 → 基本の `idle.mp4` に戻る、を繰り返す。同じバリエーションが連続して選ばれることはない。
+  - 通話開始などで待機画面を離れたとき、スライドショーや休止中画面に入ったとき、`onPause()` / `onDestroy()` ではローテーションのタイマーを停止し、必要なフェーズの動画（`waking` / `working` / `speaking` など）を即座に再生する。待機画面に戻ると基本の `idle.mp4` から再開する。
+  - 通話中の `LISTENING` / `IDLE` では従来どおり基本の `idle.mp4` を表示する（ローテーションは待機画面のみ）。
+  - 切り替え時のちらつき防止: 次の動画を先に `prepareAsync()` で準備し、準備完了後に現在の `MediaPlayer` を外して同じ `TextureView` の Surface へ新しいプレーヤーを接続する（`MainActivity.swapClipSeamlessly`）。切り替えは logcat の `EchoMuseIdleMotion` タグに出力される。
+  - 単体テスト: `app/src/test/java/jp/nuits/echomuse/ui/IdleMotionRotatorTest.kt`
+- **アバター差し替え方法**: `app/src/main/assets/avatar/` の9ファイルを同仕様で置き換えて再ビルド＆インストールするだけで反映される（サイズが変われば自動で再展開される）。
 
 ### 4.3 Spotify 再生中表示＆リモート操作
 - **目的**: Windows やスマホなど別端末で再生中の Spotify の曲名・アーティスト・ジャケット画像・再生時間・進捗バーを待機画面に表示し、Echo Show 5 から一時停止／再生・スキップ・頭出し操作を行う。

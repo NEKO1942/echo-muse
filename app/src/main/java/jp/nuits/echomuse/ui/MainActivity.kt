@@ -26,6 +26,8 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
@@ -352,6 +354,13 @@ class MainActivity : Activity() {
     // Bundled custom avatar (Seia pixel art); overrides the Muse-synced avatar when present.
     private var localAvatar: LocalAvatarAssets.Files? = null
     private var localAvatarAssets: AvatarAssets? = null
+    // Standby idle motion rotation (base idle <-> tea / read / sleepy / bird variants).
+    private val idleRotator = IdleMotionRotator()
+    private val idleRotationHandler = Handler(Looper.getMainLooper())
+    private val idleRotationTick = Runnable { onIdleRotationTick() }
+    private var pendingClipPlayer: MediaPlayer? = null
+    private var pendingClipFile: File? = null
+    private var clipSwapGeneration = 0
     private var resumed = false
     private var callLiveSurface: Surface? = null
     private var lastLiveVideoW: Int = 0
@@ -393,6 +402,7 @@ class MainActivity : Activity() {
         private const val SLIDESHOW_INTERVAL_MS = 15_000L
         private const val SLIDESHOW_FADE_MS = 800L
         private const val WALLPAPER_TAG = "EchoMuseWallpaper"
+        private const val TAG_IDLE_ROTATION = "EchoMuseIdleMotion"
         private const val WALLPAPER_RETRY_MS = 5_000L
         private const val WALLPAPER_ERROR_RETRY_MS = 2_000L
         private const val SLIDESHOW_TAG = "EchoMuseSlideshow"
@@ -552,12 +562,14 @@ class MainActivity : Activity() {
         resumed = false
         super.onPause()
         walk.stop()
+        stopIdleRotation()
         releaseClip()
         stopSlideshowTimer()
         releaseWallpaperVideo()
     }
 
     override fun onDestroy() {
+        stopIdleRotation()
         releaseClip()
         EchoMuseRuntime.attachVideoSurface(null)
         callLiveSurface?.release()
@@ -1954,6 +1966,13 @@ class MainActivity : Activity() {
             updateClockText()
         }
         val stage = st.effectiveStage
+        // Idle motion rotation only runs on the normal standby screen with the bundled avatar.
+        val standbyIdleRotationAllowed = stage == ScreenStage.STANDBY &&
+            st.suspendedVmId == null &&
+            !slideshowMode &&
+            localAvatar != null &&
+            st.errorSeverity == ErrorSeverity.NONE
+        if (!standbyIdleRotationAllowed) stopIdleRotation()
         if (stage != ScreenStage.STANDBY || !st.isPaired) {
             chatDialog?.dismiss()
             settingsOverlay.visibility = View.GONE
@@ -2074,7 +2093,8 @@ class MainActivity : Activity() {
             } else {
                 standbyAvatarImage.visibility = View.GONE
             }
-            showClip(standbyAvatarVideo, standbyAvatar.idleClip, standbyAvatar)
+            val idleClip = rotatedStandbyIdleClip() ?: standbyAvatar.idleClip
+            showClip(standbyAvatarVideo, idleClip, standbyAvatar)
             standbyPrimaryCard.setOnClickListener {
                 EchoMuseRuntime.startVoiceCall()
             }
@@ -2312,7 +2332,143 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Returns the standby idle clip chosen by [idleRotator] (base idle or a variant) and keeps the
+     * rotation timer scheduled, or null when the bundled avatar is not in use.
+     */
+    private fun rotatedStandbyIdleClip(): File? {
+        val local = localAvatar ?: return null
+        if (localAvatarAssets == null) return null
+        val name = idleRotator.start(SystemClock.elapsedRealtime())
+        scheduleIdleRotation()
+        return local.idleClipFor(name)
+    }
+
+    private fun scheduleIdleRotation() {
+        idleRotationHandler.removeCallbacks(idleRotationTick)
+        if (!resumed) return
+        val delay = idleRotator.millisUntilSwitch(SystemClock.elapsedRealtime()) ?: return
+        idleRotationHandler.postDelayed(idleRotationTick, delay)
+    }
+
+    private fun stopIdleRotation() {
+        idleRotationHandler.removeCallbacks(idleRotationTick)
+        if (idleRotator.active) idleRotator.stop()
+    }
+
+    private fun onIdleRotationTick() {
+        if (!idleRotator.active || !resumed) return
+        val before = idleRotator.currentClip
+        val after = idleRotator.advanceIfDue(SystemClock.elapsedRealtime())
+        val local = localAvatar
+        val assets = localAvatarAssets
+        if (after != before && local != null && assets != null &&
+            clipTarget === standbyAvatarVideo && standbyAvatarVideo.isShown
+        ) {
+            Log.i(TAG_IDLE_ROTATION, "standby idle motion: $before -> $after")
+            swapClipSeamlessly(standbyAvatarVideo, local.idleClipFor(after), assets)
+        }
+        scheduleIdleRotation()
+    }
+
+    /**
+     * Switches the looping clip on [view] without a black flash: the next clip is prepared first,
+     * and only once it is ready the current player is detached and the new one takes over the same
+     * surface. Falls back to [showClip] when nothing is currently playing on [view].
+     */
+    private fun swapClipSeamlessly(view: TextureView, file: File?, assets: AvatarAssets) {
+        val current = clipPlayer
+        if (current == null || view !== clipTarget || !resumed || file == null) {
+            showClip(view, file, assets)
+            return
+        }
+        if (playingClip == file && playingAssets == assets) return
+        val texture = view.surfaceTexture ?: return
+        cancelPendingClipSwap()
+        val generation = clipSwapGeneration
+        val next = MediaPlayer()
+        pendingClipPlayer = next
+        pendingClipFile = file
+        try {
+            next.setDataSource(file.absolutePath)
+            next.setVolume(0f, 0f)
+            next.isLooping = true
+            next.setOnPreparedListener { mp ->
+                if (generation != clipSwapGeneration || mp !== pendingClipPlayer) return@setOnPreparedListener
+                pendingClipPlayer = null
+                pendingClipFile = null
+                if (!resumed || view !== clipTarget || clipPlayer !== current) {
+                    mp.release()
+                    return@setOnPreparedListener
+                }
+                val st = view.surfaceTexture
+                if (st == null) {
+                    mp.release()
+                    return@setOnPreparedListener
+                }
+                try {
+                    // Detach the old player first so releasing it cannot disconnect the new one.
+                    current.setSurface(null)
+                    current.release()
+                    val surface = Surface(st)
+                    try {
+                        mp.setSurface(surface)
+                    } finally {
+                        surface.release()
+                    }
+                    clipPlayer = mp
+                    playingClip = file
+                    playingAssets = assets
+                    mp.start()
+                } catch (_: Exception) {
+                    releaseClip()
+                    showClip(view, file, assets)
+                }
+            }
+            next.setOnErrorListener { mp, _, _ ->
+                if (mp === pendingClipPlayer) {
+                    pendingClipPlayer = null
+                    pendingClipFile = null
+                    mp.release()
+                }
+                true
+            }
+            next.setOnVideoSizeChangedListener { mp, w, h ->
+                if (mp === clipPlayer) applyAspectFitMatrix(view, w, h)
+            }
+            next.prepareAsync()
+        } catch (_: Exception) {
+            if (pendingClipPlayer === next) {
+                pendingClipPlayer = null
+                pendingClipFile = null
+            }
+            try {
+                next.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun cancelPendingClipSwap() {
+        clipSwapGeneration++
+        val pending = pendingClipPlayer
+        pendingClipPlayer = null
+        pendingClipFile = null
+        try {
+            pending?.release()
+        } catch (_: Exception) {
+        }
+    }
+
     private fun showClip(view: TextureView, file: File?, assets: AvatarAssets) {
+        // A seamless swap to this same clip is already being prepared; let it finish.
+        if (pendingClipPlayer != null && file != null && pendingClipFile == file &&
+            view === clipTarget && playingAssets == assets
+        ) {
+            view.visibility = View.VISIBLE
+            return
+        }
+        cancelPendingClipSwap()
         view.visibility = if (file == null) View.GONE else View.VISIBLE
         if (view === clipTarget && playingClip == file && playingAssets == assets) return
         releaseClip()
@@ -2348,6 +2504,7 @@ class MainActivity : Activity() {
     }
 
     private fun releaseClip() {
+        cancelPendingClipSwap()
         val player = clipPlayer
         clipPlayer = null
         clipTarget = null
