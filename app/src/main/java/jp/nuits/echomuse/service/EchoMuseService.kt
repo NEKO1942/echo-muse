@@ -43,6 +43,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import jp.nuits.echomuse.R
 import jp.nuits.echomuse.audio.EarconPlayer
 import jp.nuits.echomuse.audio.Sbv2TtsPlayer
@@ -1144,6 +1145,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 acquire(wakeLockMs)
             }
             var track: AndroidPcm24kTrack? = null
+            var replySyncJob: Job? = null
             var voiceLinkStop: CompletableDeferred<Unit>? = null
             val callStartMs = SystemClock.elapsedRealtime()
             try {
@@ -1288,9 +1290,16 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     deviceLatencyMs = { capture.inputLatencyMs },
                 ) { isCallGenActive(callGen) }
 
+                val replyMonitor = CallReplyMonitor(
+                    ttsBusy = { sbv2TtsPlayer.isBusy() },
+                    ttsPlaying = { sbv2TtsPlayer.isPlaybackVisible() },
+                )
                 val silenceTimer = CallSilenceTimer(
                     config = callSilenceConfigFor(wakeGeneration),
-                    isBusy = ::shouldMuteCallMicForSound,
+                    isBusy = {
+                        val replyBusy = replyMonitor.isSilenceSuppressed()
+                        replyBusy || shouldMuteCallMicForSound()
+                    },
                 ) { seconds ->
                     if (isCallGenActive(callGen)) {
                         _state.update { if (isCallGenActive(callGen)) it.copy(hangupSeconds = seconds) else it }
@@ -1308,7 +1317,14 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     onSpeakDelta = { id, text -> sbv2TtsPlayer.onTranscriptDelta(id, text) },
                     onSpeakDone = { id, text -> sbv2TtsPlayer.onTranscriptDone(id, text) },
                     onSpeakFlush = { sbv2TtsPlayer.flush() },
+                    replyMonitor = replyMonitor,
                 )
+                replySyncJob = scope.launch {
+                    while (isActive && isCallGenActive(callGen)) {
+                        events.syncReplyState()
+                        delay(100L)
+                    }
+                }
                 fun cleanupFailure(session: LinkSession): (String, ByteArray) -> Unit = { id, body ->
                     enqueuePendingEndCall(ownerKey, session.vmId, id, body)
                 }
@@ -1364,6 +1380,16 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         admissionSent = call.admissionSent
                     }
                     CallDiagnostics.record("call", reason)
+                    Log.i(TAG, "Call ended: reason=${reason} ttsBusy=${sbv2TtsPlayer.isBusy()}")
+                    // The SDK only drains Muse's original audio. Let Seia's reply finish if Muse closed the stream.
+                    if (reason == "remote_end" && sbv2TtsPlayer.isBusy()) {
+                        withTimeoutOrNull((CALL_OVERALL_GRACE_SEC * 1000).toLong()) {
+                            while (isCallGenActive(callGen) && sbv2TtsPlayer.isBusy()) {
+                                events.syncReplyState()
+                                delay(100L)
+                            }
+                        }
+                    }
                 }
 
                 val prewarmed = links.takePrewarmedVoiceLink(ownerKey, connectedVmId())
@@ -1416,6 +1442,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     }
                 }
             } finally {
+                replySyncJob?.cancel()
                 var endedAsActiveCall = false
                 synchronized(callLock) {
                     if (activeCallGen == callGen) {

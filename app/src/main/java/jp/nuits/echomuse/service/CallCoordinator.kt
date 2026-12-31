@@ -14,6 +14,7 @@ internal class CallCoordinator(
     private val onSpeakDelta: (String?, String) -> Unit = { _, _ -> },
     private val onSpeakDone: (String?, String) -> Unit = { _, _ -> },
     private val onSpeakFlush: () -> Unit = {},
+    private val replyMonitor: CallReplyMonitor? = null,
 ) {
     constructor(
         _state: MutableStateFlow<EchoMuseUiState>,
@@ -34,7 +35,39 @@ internal class CallCoordinator(
         updateCall { it.copy(callPhase = CallPhase.LISTENING, videoTransport = transport ?: it.videoTransport) }
     }
 
+    private fun localReplyPhase(state: EchoMuseUiState, s: CallReplyMonitor.Snapshot): CallPhase = when {
+        state.callPhase == CallPhase.CONNECTING || state.callPhase == CallPhase.WAKING_VM -> state.callPhase
+        s.playing -> CallPhase.SPEAKING
+        s.ttsBusy -> CallPhase.THINKING
+        s.working || s.streaming -> CallPhase.THINKING
+        else -> CallPhase.LISTENING
+    }
+
+    /** Keeps the displayed call phase and the silence timer aligned with the local TTS reply. */
+    fun syncReplyState() {
+        val monitor = replyMonitor ?: return
+        if (!active() || _state.value.callPhase == CallPhase.IDLE) return
+        val finished = monitor.takeFinishedReply()
+        if (finished != null) {
+            if (finished.isNotBlank()) silenceTimer.reply(finished) else silenceTimer.speech()
+        }
+        val s = monitor.snapshot()
+        if (!s.managed) return
+        updateCall { state ->
+            val phase = localReplyPhase(state, s)
+            val seconds = if (s.busy || finished != null) 0 else state.hangupSeconds
+            if (state.callPhase == phase && state.hangupSeconds == seconds) state
+            else state.copy(callPhase = phase, hangupSeconds = seconds)
+        }
+    }
+
     private fun audioLevel(rms: Int, speaking: Boolean) = updateCall { state ->
+        val local = replyMonitor?.snapshot()
+        if (local != null && local.managed) {
+            val phase = localReplyPhase(state, local)
+            return@updateCall if (state.micRms == rms && state.callPhase == phase) state
+            else state.copy(micRms = rms, callPhase = phase)
+        }
         val phase = when {
             speaking -> CallPhase.SPEAKING
             state.callPhase == CallPhase.SPEAKING -> CallPhase.LISTENING
@@ -46,6 +79,15 @@ internal class CallCoordinator(
 
     fun onVoice(ev: VoiceCallEvent) {
         if (!active() || _state.value.callPhase == CallPhase.IDLE) return
+        replyMonitor?.onVoice(ev)
+        try {
+            handleVoice(ev)
+        } finally {
+            syncReplyState()
+        }
+    }
+
+    private fun handleVoice(ev: VoiceCallEvent) {
         when (ev) {
             is VoiceCallEvent.Ready -> ready()
             is VoiceCallEvent.WorkingChanged -> updateCall { state ->
@@ -59,6 +101,7 @@ internal class CallCoordinator(
                 val delta = sanitizeDisplayText(ev.text)
                 onSpeakDelta(ev.responseId, delta)
                 val text = transcript.update(ev.responseId, delta, final = false)
+                replyMonitor?.rememberReply(text.takeLast(32))
                 silenceTimer.reply(text.takeLast(32))
                 updateCall { it.copy(callPhase = CallPhase.SPEAKING, transcriptText = text) }
             }
@@ -66,6 +109,7 @@ internal class CallCoordinator(
                 val cleaned = sanitizeDisplayText(ev.text)
                 if (cleaned.isNotEmpty()) {
                     onSpeakDone(ev.responseId, cleaned)
+                    replyMonitor?.rememberReply(cleaned.takeLast(32))
                     silenceTimer.reply(cleaned)
                     val text = transcript.update(ev.responseId, cleaned, final = true)
                     updateCall { it.copy(transcriptText = text) }

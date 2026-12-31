@@ -99,6 +99,7 @@ internal class Sbv2TtsPlayer(
     private val bearerToken: String = DEFAULT_TOKEN,
     private val voiceId: String = DEFAULT_VOICE_ID,
     private val echoTailMs: Long = 350L,
+    private val playbackOutput: ((ByteArray) -> Unit)? = null,
 ) {
     private data class Utterance(val gen: Int, val text: String)
 
@@ -107,6 +108,10 @@ internal class Sbv2TtsPlayer(
     private val activeWork = AtomicInteger(0)
     private val echoTailUntilMs = AtomicLong(0L)
     private val sentenceBuffer = Sbv2SentenceBuffer()
+    private val workLock = Any()
+
+    @Volatile
+    private var playing = false
 
     @Volatile
     private var currentTrack: AudioTrack? = null
@@ -120,7 +125,15 @@ internal class Sbv2TtsPlayer(
     }
 
     fun isBusy(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean =
-        activeWork.get() > 0 || queue.isNotEmpty() || nowElapsedMs < echoTailUntilMs.get()
+        synchronized(workLock) {
+            activeWork.get() > 0 || nowElapsedMs < echoTailUntilMs.get()
+        }
+
+    /** True during playback and its echo tail, unless another utterance is already being prepared. */
+    fun isPlaybackVisible(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean =
+        synchronized(workLock) {
+            playing || (activeWork.get() == 0 && nowElapsedMs < echoTailUntilMs.get())
+        }
 
     fun onTranscriptDelta(responseId: String?, text: String) {
         val gen = generation.get()
@@ -137,9 +150,12 @@ internal class Sbv2TtsPlayer(
     }
 
     fun flush() {
-        generation.incrementAndGet()
-        sentenceBuffer.reset()
-        queue.clear()
+        synchronized(workLock) {
+            generation.incrementAndGet()
+            sentenceBuffer.reset()
+            while (queue.poll() != null) activeWork.decrementAndGet()
+            echoTailUntilMs.set(0L)
+        }
         try {
             currentConn?.disconnect()
         } catch (_: Exception) {
@@ -153,12 +169,15 @@ internal class Sbv2TtsPlayer(
             } catch (_: Exception) {
             }
         }
-        echoTailUntilMs.set(0L)
     }
 
     private fun enqueue(gen: Int, text: String) {
-        if (gen != generation.get()) return
-        queue.offer(Utterance(gen, text))
+        // Count the utterance before publishing it so it is never invisible between the queue and the worker.
+        synchronized(workLock) {
+            if (gen != generation.get()) return
+            activeWork.incrementAndGet()
+            queue.offer(Utterance(gen, text))
+        }
     }
 
     private fun runLoop() {
@@ -168,19 +187,19 @@ internal class Sbv2TtsPlayer(
             } catch (_: InterruptedException) {
                 continue
             }
-            if (item.gen != generation.get()) continue
-            activeWork.incrementAndGet()
             try {
-                synthesizeAndPlay(item)
+                if (item.gen == generation.get()) synthesizeAndPlay(item)
             } catch (e: Exception) {
                 if (item.gen == generation.get()) {
                     Log.w(TAG, "Irodori TTS failed for '${item.text.take(32)}': ${e.message}")
                 }
             } finally {
-                if (item.gen == generation.get()) {
-                    echoTailUntilMs.set(SystemClock.elapsedRealtime() + echoTailMs)
+                synchronized(workLock) {
+                    if (item.gen == generation.get()) {
+                        echoTailUntilMs.set(SystemClock.elapsedRealtime() + echoTailMs)
+                    }
+                    activeWork.decrementAndGet()
                 }
-                activeWork.decrementAndGet()
             }
         }
     }
@@ -230,7 +249,16 @@ internal class Sbv2TtsPlayer(
         }
 
         if (item.gen != generation.get()) return
-        playWav(wavBytes, item.gen)
+        if (playbackOutput != null) {
+            playing = true
+            try {
+                playbackOutput(wavBytes)
+            } finally {
+                playing = false
+            }
+        } else {
+            playWav(wavBytes, item.gen)
+        }
     }
 
     private fun playWav(wav: ByteArray, gen: Int) {
@@ -283,6 +311,7 @@ internal class Sbv2TtsPlayer(
 
         currentTrack = track
         try {
+            playing = true
             track.play()
             var written = 0
             val chunk = 4096
@@ -297,6 +326,7 @@ internal class Sbv2TtsPlayer(
                 Thread.sleep(tailMs)
             }
         } finally {
+            playing = false
             currentTrack = null
             try {
                 track.stop()
