@@ -23,13 +23,40 @@ object LocalAvatarAssets {
     private const val WORKING = "working.mp4"
     private const val WAKING = "waking.mp4"
 
-    const val IDLE_TEA = "idle_tea.mp4"
+    const val IDLE_LOOK_AROUND = "idle_look_around.mp4"
+    const val IDLE_SIP_TEA = "idle_sip_tea.mp4"
+    const val IDLE_TILT_HEAD = "idle_tilt_head.mp4"
     const val IDLE_READ = "idle_read.mp4"
-    const val IDLE_SLEEPY = "idle_sleepy.mp4"
     const val IDLE_BIRD = "idle_bird.mp4"
+    const val IDLE_YAWN = "idle_yawn.mp4"
+    const val IDLE_SLEEPY = "idle_sleepy.mp4"
+    const val SLEEPING = "sleeping.mp4"
+    const val MUSIC_LISTEN = "music_listen.mp4"
 
-    /** Extra standby motions rotated in by [IdleMotionRotator] while the avatar is idle. */
-    val IDLE_VARIANTS: List<String> = listOf(IDLE_TEA, IDLE_READ, IDLE_SLEEPY, IDLE_BIRD)
+    /** Daytime standby inserts (06:00-22:59, night mode off, Spotify not playing). */
+    val DAYTIME_VARIANTS: List<String> = listOf(
+        IDLE_LOOK_AROUND,
+        IDLE_SIP_TEA,
+        IDLE_TILT_HEAD,
+        IDLE_READ,
+        IDLE_BIRD,
+    )
+
+    /** Late-night base clips (23:00-05:59, night mode off, Spotify not playing). */
+    val LATE_NIGHT_BASES: List<String> = listOf(IDLE_SLEEPY, SLEEPING)
+
+    /** Every standby motion clip that [IdleMotionRotator] may select, besides [IDLE]. */
+    val STANDBY_MOTIONS: List<String> = listOf(
+        IDLE_LOOK_AROUND,
+        IDLE_SIP_TEA,
+        IDLE_TILT_HEAD,
+        IDLE_READ,
+        IDLE_BIRD,
+        IDLE_YAWN,
+        IDLE_SLEEPY,
+        SLEEPING,
+        MUSIC_LISTEN,
+    )
 
     data class Files(
         val stillFile: File,
@@ -37,7 +64,7 @@ object LocalAvatarAssets {
         val speakingClip: File,
         val workingClip: File,
         val wakingClip: File,
-        /** Standby idle variants keyed by file name (see [IDLE_VARIANTS]). */
+        /** Standby motion clips keyed by file name (see [STANDBY_MOTIONS]). */
         val idleVariantClips: Map<String, File> = emptyMap(),
     ) {
         /**
@@ -54,7 +81,7 @@ object LocalAvatarAssets {
             ownerKey = LOCAL_DIR,
         )
 
-        /** Base idle or one of the standby variants by file name; falls back to base idle. */
+        /** Base idle or one of the standby motions by file name; falls back to base idle. */
         fun idleClipFor(name: String): File = if (name == IDLE) idleClip else idleVariantClips[name] ?: idleClip
     }
 
@@ -72,7 +99,7 @@ object LocalAvatarAssets {
                 speakingClip = unpack(context, dir, SPEAKING),
                 workingClip = unpack(context, dir, WORKING),
                 wakingClip = unpack(context, dir, WAKING),
-                idleVariantClips = IDLE_VARIANTS.associateWith { unpack(context, dir, it) },
+                idleVariantClips = STANDBY_MOTIONS.associateWith { unpack(context, dir, it) },
             )
         } catch (e: Exception) {
             Log.w(TAG, "Could not unpack bundled avatar", e)

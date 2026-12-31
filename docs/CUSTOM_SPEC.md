@@ -129,10 +129,15 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
     - `speaking.mp4`（発話中: 1.2秒、口パク＋まばたき）
     - `working.mp4`（思考中: 1.5秒、考え中表情＋右上の金色 `...`）
     - `waking.mp4`（接続・起動中: 1.4秒、閉眼→半開き→開眼）
-    - `idle_tea.mp4`（待機バリエーション・お茶: 3.6秒、目を閉じて微笑みながら紅茶を飲む＋湯気）
     - `idle_read.mp4`（待機バリエーション・読書: 3.6秒、本を読みながら金色のきらめき）
     - `idle_sleepy.mp4`（待機バリエーション・うとうと: 4.0秒、眠そうな半目＋ゆっくりした頷き＋右上の `z` / `Z`）
     - `idle_bird.mp4`（待機バリエーション・小鳥: 3.2秒、肩にシマエナガ＋金色の `♪`）
+    - `idle_look_around.mp4`（昼の差し込み・見回し: 3.6秒、中央→左→右→中央へ視線を移す）
+    - `idle_sip_tea.mp4`（昼の差し込み・お茶: 3.8秒、ティーカップを持ち上げて一口飲み、少し下ろして目を閉じ微笑む＋湯気。従来の `idle_tea.mp4` を置き換え）
+    - `idle_tilt_head.mp4`（昼の差し込み・首かしげ: 2.8秒、約7度首を傾けてこちらを見て、まばたきして戻る）
+    - `idle_yawn.mp4`（深夜の差し込み・あくび: 3.6秒、片手を口元に添えて小さくあくびをし、目を細める）
+    - `music_listen.mp4`（Spotify 再生中の待機: 3.6秒ループ、目を閉じて微笑み、リズムに合わせて揺れ、金色／淡い `♪` `♫`）
+    - `sleeping.mp4`（夜間モード／深夜の睡眠: 4.0秒ループ、完全に目を閉じたまま穏やかに呼吸し、薄い `z` / `Z`）
   - `app/src/main/java/jp/nuits/echomuse/ui/LocalAvatarAssets.kt`
   - `app/src/main/java/jp/nuits/echomuse/ui/MainActivity.kt`
   - `app/src/main/java/jp/nuits/echomuse/ui/IdleMotionRotator.kt`（待機モーション自動ローテーションの状態管理）
@@ -145,12 +150,17 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
   - 通話フェーズに応じて動画を自動切り替え（`CONNECTING`/`WAKING_VM`→`waking`、`THINKING`→`working`、`SPEAKING`→`speaking`、`LISTENING`/`IDLE`→`idle`）。
 - **待機モーションの自動ローテーション**:
   - 通常の待機画面でアイドル表示中（写真／動画スライドショー中・Muse 休止中画面・エラー表示中を除く）に、`IdleMotionRotator` が待機モーションを自動で切り替える。
-  - 流れ: 基本の `idle.mp4` を約12〜16秒 → 4種類のバリエーション（`idle_tea` / `idle_read` / `idle_sleepy` / `idle_bird`）からランダムに1つを約10〜12秒 → 基本の `idle.mp4` に戻る、を繰り返す。同じバリエーションが連続して選ばれることはない。
-  - 通話開始などで待機画面を離れたとき、スライドショーや休止中画面に入ったとき、`onPause()` / `onDestroy()` ではローテーションのタイマーを停止し、必要なフェーズの動画（`waking` / `working` / `speaking` など）を即座に再生する。待機画面に戻ると基本の `idle.mp4` から再開する。
+  - 通常の待機画面では、`StandbyMotionContext`（夜間モード、Spotify 再生中、時刻）に応じて次の優先順でモーションを決める。
+    1. 夜間モード（`dimScrimView` 有効）: `sleeping.mp4` に固定。昼の差し込みは出さない。
+    2. Spotify 再生中（`isPlaying == true`、夜間モードはオフ）: `music_listen.mp4` に固定。
+    3. 深夜（23:00〜05:59、夜間モードはオフ、Spotify は停止中）: `idle_sleepy.mp4` と `sleeping.mp4` を約14〜18秒ずつ交互に再生し、ときどき `idle_yawn.mp4` を1ループ（約3.6秒）挟む。昼用の `idle_look_around` / `idle_sip_tea` / `idle_tilt_head` / `idle_read` / `idle_bird` は出さない。
+    4. 昼（06:00〜22:59、夜間モードはオフ、Spotify は停止中）: 基本の `idle.mp4` を約12〜16秒再生したあと、差し込みを1つ挟んで `idle.mp4` に戻る。差し込みは `idle_look_around`（約3.6秒または7.2秒）、`idle_sip_tea`（約3.8秒または7.6秒）、`idle_tilt_head`（約2.8秒または5.6秒）、`idle_read`（約10〜12秒）、`idle_bird`（約10〜12秒）。同じ差し込みが連続して選ばれることはない。昼の待機では `idle_yawn` / `sleeping` / `music_listen` は出さない。
+  - 夜間モードの切り替え、Spotify の再生／一時停止、時計の毎秒更新（23:00 と 06:00 の境界）でモードを再判定する。実効モードが変わったときは、準備済みの次クリップへ Surface を差し替える既存の切り替え（`swapClipSeamlessly`）で即座に切り替え、ローテーションを新しいモードの開始クリップからやり直す。
+  - 通話開始などで待機画面を離れたとき、スライドショーや休止中画面に入ったとき、`onPause()` / `onDestroy()` ではローテーションのタイマーを停止し、必要なフェーズの動画（`waking` / `working` / `speaking` など）を即座に再生する。待機画面に戻ると、その時点の状態に応じた開始クリップから再開する。
   - 通話中の `LISTENING` / `IDLE` では従来どおり基本の `idle.mp4` を表示する（ローテーションは待機画面のみ）。
   - 切り替え時のちらつき防止: 次の動画を先に `prepareAsync()` で準備し、準備完了後に現在の `MediaPlayer` を外して同じ `TextureView` の Surface へ新しいプレーヤーを接続する（`MainActivity.swapClipSeamlessly`）。切り替えは logcat の `EchoMuseIdleMotion` タグに出力される。
   - 単体テスト: `app/src/test/java/jp/nuits/echomuse/ui/IdleMotionRotatorTest.kt`
-- **アバター差し替え方法**: `app/src/main/assets/avatar/` の9ファイルを同仕様で置き換えて再ビルド＆インストールするだけで反映される（サイズが変われば自動で再展開される）。
+- **アバター差し替え方法**: `app/src/main/assets/avatar/` の同梱ファイルを同仕様で置き換えて再ビルド＆インストールするだけで反映される（サイズが変われば自動で再展開される）。
 
 ### 4.3 Spotify 再生中表示＆リモート操作
 - **目的**: Windows やスマホなど別端末で再生中の Spotify の曲名・アーティスト・ジャケット画像・再生時間・進捗バーを待機画面に表示し、Echo Show 5 から一時停止／再生・スキップ・頭出し操作を行う。

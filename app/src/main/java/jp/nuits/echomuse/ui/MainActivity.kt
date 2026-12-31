@@ -354,7 +354,7 @@ class MainActivity : Activity() {
     // Bundled custom avatar (Seia pixel art); overrides the Muse-synced avatar when present.
     private var localAvatar: LocalAvatarAssets.Files? = null
     private var localAvatarAssets: AvatarAssets? = null
-    // Standby idle motion rotation (base idle <-> tea / read / sleepy / bird variants).
+    // Standby idle motion rotation, linked to night mode, Spotify playback and time of day.
     private val idleRotator = IdleMotionRotator()
     private val idleRotationHandler = Handler(Looper.getMainLooper())
     private val idleRotationTick = Runnable { onIdleRotationTick() }
@@ -432,6 +432,7 @@ class MainActivity : Activity() {
         clockJob = uiScope.launch {
             while (isActive) {
                 updateClockText()
+                refreshStandbyMotionContext()
                 updateSpotifyProgress()
                 walk.tick(standbyContainer.isShown && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE &&
                     !(slideshowMode && slideshowContainer.isShown),
@@ -2336,12 +2337,52 @@ class MainActivity : Activity() {
      * Returns the standby idle clip chosen by [idleRotator] (base idle or a variant) and keeps the
      * rotation timer scheduled, or null when the bundled avatar is not in use.
      */
+    private fun currentStandbyMotionContext(): StandbyMotionContext {
+        val st = EchoMuseRuntime.state.value
+        return StandbyMotionContext(
+            isNightMode = st.nightDimEnabled,
+            isSpotifyPlaying = st.spotifyNowPlaying?.isPlaying == true,
+            hourOfDay = LocalDateTime.now().hour,
+        )
+    }
+
     private fun rotatedStandbyIdleClip(): File? {
         val local = localAvatar ?: return null
         if (localAvatarAssets == null) return null
-        val name = idleRotator.start(SystemClock.elapsedRealtime())
+        val now = SystemClock.elapsedRealtime()
+        val before = idleRotator.currentClip
+        val wasActive = idleRotator.active
+        val modeChanged = idleRotator.updateContext(currentStandbyMotionContext(), now)
+        val name = idleRotator.start(now)
         scheduleIdleRotation()
+        // Context changed while the standby clip was already on screen: swap without a black flash.
+        if (modeChanged && wasActive && name != before &&
+            clipTarget === standbyAvatarVideo && standbyAvatarVideo.isShown
+        ) {
+            Log.i(
+                TAG_IDLE_ROTATION,
+                "standby context " + idleRotator.mode + ": " + before + " -> " + name,
+            )
+            swapClipSeamlessly(standbyAvatarVideo, local.idleClipFor(name), localAvatarAssets!!)
+        }
         return local.idleClipFor(name)
+    }
+
+    /** Re-evaluates night mode, Spotify playback and the 23:00 / 06:00 boundary while standby is showing. */
+    private fun refreshStandbyMotionContext() {
+        if (!idleRotator.active || !resumed) return
+        if (clipTarget !== standbyAvatarVideo || !standbyAvatarVideo.isShown) return
+        val local = localAvatar ?: return
+        val assets = localAvatarAssets ?: return
+        val now = SystemClock.elapsedRealtime()
+        val before = idleRotator.currentClip
+        if (!idleRotator.updateContext(currentStandbyMotionContext(), now)) return
+        val after = idleRotator.currentClip
+        scheduleIdleRotation()
+        if (after != before) {
+            Log.i(TAG_IDLE_ROTATION, "standby context " + idleRotator.mode + ": " + before + " -> " + after)
+            swapClipSeamlessly(standbyAvatarVideo, local.idleClipFor(after), assets)
+        }
     }
 
     private fun scheduleIdleRotation() {
