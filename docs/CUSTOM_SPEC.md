@@ -258,6 +258,31 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
 
 ---
 
+### 4.6 東京の天気・気温表示（Open-Meteo）
+
+- **目的**: 通常の待機画面とスライドショーモード（写真／動画）の日付の横に、東京の現在の天気と気温を表示する。
+- **位置情報について**: Echo Show 5 は GPS 非搭載で、LineageOS 側にも Google の位置情報サービスがないため、端末の位置情報は使わず**東京固定**（緯度 `35.6762`、経度 `139.6503`）とする。
+- **関連ファイル**:
+  - `app/src/main/java/jp/nuits/echomuse/service/WeatherClient.kt`（`WeatherInfo`、`WeatherClient`、JSON 解析 `parseOpenMeteoJson()`、WMO コードの日本語変換 `describeWmoCode()`）
+  - `app/src/test/java/jp/nuits/echomuse/service/WeatherClientTest.kt`
+  - `app/src/main/java/jp/nuits/echomuse/service/EchoMuseUiState.kt`（`weather: WeatherInfo? = null`）
+  - `app/src/main/java/jp/nuits/echomuse/service/EchoMuseService.kt`（`EchoMuseRuntime.startWeather()` / `stopWeather()`）
+  - `app/src/main/java/jp/nuits/echomuse/ui/MainActivity.kt`（`latestWeather` / `dateWithWeather()` / `updateClockText()`）
+- **取得仕様**:
+  - API: `https://api.open-meteo.com/v1/forecast?latitude=35.6762&longitude=139.6503&current=temperature_2m,weather_code,is_day&timezone=Asia%2FTokyo`（無料・API キー不要）
+  - `EchoMuseService.onCreate()` で `WeatherClient` を開始し、`StateFlow<WeatherInfo?>` を `_state.weather` に反映する。`onDestroy()` で停止する。
+  - 取得間隔: 成功時は **15 分**ごと、失敗時は **2 分**後に再試行。一時的な失敗では直前の正常値を保持し、一度も取得できていない場合のみ `null`（日付のみ表示）。
+  - 気温は四捨五入して整数の °C で保持する。
+  - WMO 天気コードの変換: `0` 快晴 / `1, 2` 晴れ / `3` くもり / `45, 48` 霧 / `51, 53, 55, 56, 57` 霧雨 / `61, 63, 65, 66, 67, 80, 81, 82` 雨 / `71, 73, 75, 77, 85, 86` 雪 / `95, 96, 99` 雷雨 / その他 不明。
+- **表示仕様**:
+  - 通常待機画面の `dateTextView` とスライドショーの `slideshowDateView` に、日付と同じ行で `12月31日 木曜日  ・  霧雨 4°C` の形式で表示する（`WeatherInfo.formatCompact()` = `天気 気温°C`）。天気記号の絵文字は字形欠けを避けるため使わず、日本語ラベルのみ。
+  - `dateTextView` は幅 `410` → `426` に広げ、両方の日付ビューに `maxLines = 1` ＋ `ellipsize = END` を設定。Spotify カード表示時のコンパクト表示（文字サイズ `20`）でも収まる。スライドショー側は幅 `440` のままで、右下の Spotify カード（`x: 500`）とは重ならない。
+  - 通常待機画面では `standbyClockContainer` 内にあるため、焼き付き防止の `StandbyMotion` の移動にも追従する。
+  - `st.weather` の変化時（`renderState()`）と 1 秒ごとの時計更新（`updateClockText()`）の両方で更新する。
+  - 取得結果はログタグ `EchoMuseWeather`（例: `Tokyo weather: 霧雨 4°C (code 51, day=false)`）で確認できる。
+
+---
+
 ## 5. カスタムコミット履歴（`9ec27fd..HEAD`）
 
 | コミット | 内容 |
@@ -278,14 +303,15 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
 | `f814656` | `chore: tune Spotify polling interval to 3s active / 5s idle` |
 | `529c554` | `feat: allow entering slideshow mode from the Muse suspended screen` |
 | `7409ab8` | `機能追加: neko配信によるMP4動画壁紙スライドショーモードを実装` |
-| （本コミット） | `機能追加: 写真・動画スライドショーに左右スワイプでの送り・戻し操作を追加` |
+| `c799509` | `機能追加: 写真・動画スライドショーに左右スワイプでの送り・戻し操作を追加` |
+| （本コミット） | `機能追加: Open-Meteoによる東京の天気・気温表示を待機画面とスライドショーに追加` |
 
 ---
 
 ## 6. 今後の作業・注意点
 
 - **GitHub への push**: 上記コミット群はまだローカル `main` にのみ存在。公開／同期する場合は `git push origin main` を実行する。
-- **ユニットテスト**: 新機能追加時は必ず `.\gradlew.bat :app:testDebugUnitTest` で全件通過を確認してからインストールすること（スワイプ操作追加時点で 89 件すべて通過）。
+- **ユニットテスト**: 新機能追加時は必ず `.\gradlew.bat :app:testDebugUnitTest` で全件通過を確認してからインストールすること（天気・気温表示追加時点で 93 件すべて通過）。
 - **`neko` の再起動対策**: まだの場合は `ssh NEKO` で `sudo loginctl enable-linger neko` を実行しておくと、サーバー再起動後も `irodori-tts.service` が自動起動する。
 
 

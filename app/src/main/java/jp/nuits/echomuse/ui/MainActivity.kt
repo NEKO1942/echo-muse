@@ -77,6 +77,7 @@ import jp.nuits.echomuse.service.ErrorSeverity
 import jp.nuits.echomuse.service.MediaAccessService
 import jp.nuits.echomuse.service.ScreenStage
 import jp.nuits.echomuse.service.SpotifyNowPlaying
+import jp.nuits.echomuse.service.WeatherInfo
 import jp.nuits.echomuse.service.WakeTest
 import jp.nuits.muse.protocol.AvatarAssets
 import jp.nuits.muse.protocol.GadgetStateStore
@@ -275,6 +276,7 @@ class MainActivity : Activity() {
     private lateinit var walk: StandbyMotion
     private lateinit var clockTextView: TextView
     private lateinit var dateTextView: TextView
+    private var latestWeather: WeatherInfo? = null
     private lateinit var pinnedNoticeView: TextView
     private lateinit var standbyClockContainer: FrameLayout
     private lateinit var spotifyCard: FrameLayout
@@ -746,8 +748,12 @@ class MainActivity : Activity() {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
             }
             place(clockTextView, 0, 0, 420, 170)
-            dateTextView = label("", 26).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
-            place(dateTextView, 9, 157, 410, 42)
+            dateTextView = label("", 26).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            place(dateTextView, 9, 157, 426, 42)
             pinnedNoticeView = label("", 17).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
             place(pinnedNoticeView, 9, 200, 426, 56)
             spotifyCard = FrameLayout(context).apply {
@@ -897,6 +903,8 @@ class MainActivity : Activity() {
         slideshowContainer.place(slideshowClockView, 42, 268, 440, 150)
         slideshowDateView = label("", 26).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             setShadowLayer(6f, 0f, 2f, 0x99000000.toInt())
         }
         slideshowContainer.place(slideshowDateView, 48, 410, 440, 44)
@@ -1861,11 +1869,17 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /** Date plus Tokyo weather, e.g. "12月31日 木曜日  ・  晴れ 8°C". Date only until weather is fetched. */
+    private fun dateWithWeather(dateText: String): String {
+        val w = latestWeather ?: return dateText
+        return dateText + "  ・  " + w.formatCompact()
+    }
+
     private fun updateClockText() {
         if (!::clockTextView.isInitialized) return
         val now = LocalDateTime.now()
         val timeText = TIME_FMT.format(now)
-        val dateText = DateTimeFormatter.ofPattern(getString(R.string.standby_date_pattern), Locale.getDefault()).format(now)
+        val dateText = dateWithWeather(DateTimeFormatter.ofPattern(getString(R.string.standby_date_pattern), Locale.getDefault()).format(now))
         if (clockTextView.text.toString() != timeText) {
             clockTextView.text = timeText
         }
@@ -1892,6 +1906,10 @@ class MainActivity : Activity() {
     private var lastRenderedStage: ScreenStage? = null
 
     private fun renderState(st: EchoMuseUiState) {
+        if (latestWeather != st.weather) {
+            latestWeather = st.weather
+            updateClockText()
+        }
         val stage = st.effectiveStage
         if (stage != ScreenStage.STANDBY || !st.isPaired) {
             chatDialog?.dismiss()

@@ -104,6 +104,8 @@ object EchoMuseRuntime {
     private var appContext: Context? = null
     private var spotifyClient: SpotifyNowPlayingClient? = null
     private var spotifyCollectJob: Job? = null
+    private var weatherClient: WeatherClient? = null
+    private var weatherCollectJob: Job? = null
 
     @Synchronized
     internal fun startSpotifyNowPlaying(context: Context) {
@@ -139,6 +141,27 @@ object EchoMuseRuntime {
         spotifyClient?.stop()
         spotifyClient = null
         _state.update { s -> s.copy(spotifyNowPlaying = null) }
+    }
+
+    @Synchronized
+    internal fun startWeather() {
+        if (weatherClient != null) return
+        val client = WeatherClient()
+        weatherClient = client
+        weatherCollectJob = scope.launch {
+            client.weather.collect { w ->
+                _state.update { s -> if (s.weather == w) s else s.copy(weather = w) }
+            }
+        }
+        client.start()
+    }
+
+    @Synchronized
+    internal fun stopWeather() {
+        weatherCollectJob?.cancel()
+        weatherCollectJob = null
+        weatherClient?.stop()
+        weatherClient = null
     }
 
     private fun s(resId: Int, fallback: String): String = AppStrings.get(appContext, resId, fallback)
@@ -1984,6 +2007,7 @@ class EchoMuseService : Service() {
         startForeground(NOTIFICATION_ID, buildNotification())
         EchoMuseRuntime.initialize(this)
         EchoMuseRuntime.startSpotifyNowPlaying(this)
+        EchoMuseRuntime.startWeather()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -1994,6 +2018,7 @@ class EchoMuseService : Service() {
 
     override fun onDestroy() {
         EchoMuseRuntime.stopSpotifyNowPlaying()
+        EchoMuseRuntime.stopWeather()
         EchoMuseRuntime.closeSoundPlayer()
         super.onDestroy()
     }

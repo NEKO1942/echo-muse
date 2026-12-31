@@ -71,6 +71,7 @@ data class EchoMuseUiState(
     val setupOverrideStep: Int? = null,
     val postHangupGuardUntilElapsedMs: Long = 0L,
     val spotifyNowPlaying: SpotifyNowPlaying? = null,
+    val weather: WeatherInfo? = null,
 ) {
     internal fun observeVm(owner: String, vmId: String, suspended: Boolean): EchoMuseUiState {
         if (!isPaired || pairedOwnerKey != owner || linkConnected) return this
