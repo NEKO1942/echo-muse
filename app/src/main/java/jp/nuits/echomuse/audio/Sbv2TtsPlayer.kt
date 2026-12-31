@@ -6,10 +6,10 @@ import android.media.AudioTrack
 import android.os.SystemClock
 import android.util.Log
 import jp.nuits.muse.protocol.VoicePcmSink
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.LinkedBlockingQueue
@@ -95,8 +95,9 @@ internal class Sbv2SentenceBuffer {
 }
 
 internal class Sbv2TtsPlayer(
-    private val baseUrl: String = DEFAULT_BASE_URL,
-    private val modelId: Int = 0,
+    private val speechUrl: String = DEFAULT_SPEECH_URL,
+    private val bearerToken: String = DEFAULT_TOKEN,
+    private val voiceId: String = DEFAULT_VOICE_ID,
     private val echoTailMs: Long = 350L,
 ) {
     private data class Utterance(val gen: Int, val text: String)
@@ -113,7 +114,7 @@ internal class Sbv2TtsPlayer(
     @Volatile
     private var currentConn: HttpURLConnection? = null
 
-    private val worker = Thread(::runLoop, "echomuse-sbv2-tts").apply {
+    private val worker = Thread(::runLoop, "echomuse-irodori-tts").apply {
         isDaemon = true
         start()
     }
@@ -173,7 +174,7 @@ internal class Sbv2TtsPlayer(
                 synthesizeAndPlay(item)
             } catch (e: Exception) {
                 if (item.gen == generation.get()) {
-                    Log.w(TAG, "SBV2 TTS failed for '${item.text.take(32)}': ${e.message}")
+                    Log.w(TAG, "Irodori TTS failed for '${item.text.take(32)}': ${e.message}")
                 }
             } finally {
                 if (item.gen == generation.get()) {
@@ -185,18 +186,31 @@ internal class Sbv2TtsPlayer(
     }
 
     private fun synthesizeAndPlay(item: Utterance) {
-        val encoded = URLEncoder.encode(item.text, "UTF-8")
-        val url = URL("$baseUrl?text=$encoded&model_id=$modelId&encoding=utf-8")
+        val payload = JSONObject()
+            .put("model", "irodori")
+            .put("input", item.text)
+            .put("voice", voiceId)
+            .put("response_format", "wav")
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+
+        val url = URL(speechUrl)
         val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
+            requestMethod = "POST"
+            doOutput = true
             connectTimeout = 5_000
             readTimeout = 30_000
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            if (bearerToken.isNotBlank()) {
+                setRequestProperty("Authorization", "Bearer $bearerToken")
+            }
         }
         currentConn = conn
         val wavBytes = try {
+            conn.outputStream.use { it.write(payload) }
             val code = conn.responseCode
             if (code !in 200..299) {
-                Log.w(TAG, "SBV2 HTTP $code")
+                Log.w(TAG, "Irodori HTTP $code")
                 return
             }
             conn.inputStream.use { input ->
@@ -222,7 +236,7 @@ internal class Sbv2TtsPlayer(
     private fun playWav(wav: ByteArray, gen: Int) {
         if (wav.size < 44) return
         val bb = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN)
-        var sampleRate = 44_100
+        var sampleRate = 24_000
         var channels = 1
         var bitsPerSample = 16
         var dataOffset = -1
@@ -296,7 +310,9 @@ internal class Sbv2TtsPlayer(
     }
 
     companion object {
-        private const val TAG = "Sbv2TtsPlayer"
-        const val DEFAULT_BASE_URL = "http://192.168.1.5:5000/voice"
+        private const val TAG = "IrodoriTtsPlayer"
+        const val DEFAULT_SPEECH_URL = "http://192.168.1.5:18889/v1/audio/speech"
+        const val DEFAULT_TOKEN = "echomuse-irodori"
+        const val DEFAULT_VOICE_ID = "de863f21-0f74-460b-bbf5-7aeddc113a84"
     }
 }
