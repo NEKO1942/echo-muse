@@ -1,4 +1,4 @@
-package jp.nuits.echomuse.service
+﻿package jp.nuits.echomuse.service
 
 import android.content.Context
 import android.util.Log
@@ -307,8 +307,8 @@ class SpotifyNowPlayingClient(
         const val CONFIG_NAME = "spotify_config.json"
         private const val TOKEN_URL = "https://accounts.spotify.com/api/token"
         private const val NOW_PLAYING_URL = "https://api.spotify.com/v1/me/player/currently-playing"
-        private const val ACTIVE_INTERVAL_MS = 4_000L
-        private const val IDLE_INTERVAL_MS = 10_000L
+        private const val ACTIVE_INTERVAL_MS = 3_000L
+        private const val IDLE_INTERVAL_MS = 5_000L
         private const val CONFIG_RECHECK_MS = 10_000L
         private const val AUTH_RETRY_MS = 30_000L
         private const val MAX_BACKOFF_MS = 10 * 60_000L
@@ -383,3 +383,4 @@ private fun pickImage(images: JSONArray?): String? {
     }
     return best
 }
+

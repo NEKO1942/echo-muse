@@ -166,7 +166,7 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
   - クライアントは `spotify_config.json` の更新日時・サイズ変化を検知して自動再読込するため、配置後にアプリ再ビルドは不要。
 - **ポーリング・操作仕様**:
   - 取得先: `GET https://api.spotify.com/v1/me/player/currently-playing`
-  - 待機中 4 秒間隔（再生なし・一時エラー時は 10 秒間隔、通話中は停止）。`204`（セッションなし）で非表示、`401` でアクセストークン再取得、`429` は `Retry-After` を尊重。
+  - 再生中 3 秒間隔（未再生・一時停止・一時エラー時は 5 秒間隔、通話中は停止）。`204`（セッションなし）で非表示、`401` でアクセストークン再取得、`429` は `Retry-After` を尊重。
   - 操作 API: `PUT /v1/me/player/pause`, `PUT /v1/me/player/play`, `POST /v1/me/player/next`, `POST /v1/me/player/previous`。
   - 一時停止中（`is_playing == false` かつ `item != null`）もカードを表示したまま残し、再生時間カウントのみ停止して Echo Show 5 から再開できるようにしている。
 - **UI 仕様**:
@@ -236,4 +236,5 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
 - **GitHub への push**: 上記コミット群はまだローカル `main` にのみ存在。公開／同期する場合は `git push origin main` を実行する。
 - **ユニットテスト**: 新機能追加時は必ず `.\gradlew.bat :app:testDebugUnitTest` で全件通過を確認してからインストールすること（スライドショー追加時点で 70 件すべて通過）。
 - **`neko` の再起動対策**: まだの場合は `ssh NEKO` で `sudo loginctl enable-linger neko` を実行しておくと、サーバー再起動後も `irodori-tts.service` が自動起動する。
+
 
