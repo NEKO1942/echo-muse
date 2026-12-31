@@ -40,13 +40,13 @@ internal fun parseLocalVoiceCommandResponse(body: String?): LocalVoiceCommandRes
 internal const val DEFAULT_WOL_REPLY = "パソコンの電源を入れました。"
 
 /**
- * Asks the neko local voice-command server whether the post-wake utterance is a local command.
+ * Asks the neko local voice-command server whether a standby utterance is a local command.
  * Fail-open: any network error, timeout or bad response returns matched=false so Muse still starts.
  */
 internal class LocalVoiceCommandClient(
     private val endpoint: String = DEFAULT_ENDPOINT,
     private val connectTimeoutMs: Int = 1_500,
-    private val readTimeoutMs: Int = 2_500,
+    private val readTimeoutMs: Int = 6_000,
 ) {
     fun check(pcm16k: ByteArray): LocalVoiceCommandResult {
         if (pcm16k.isEmpty()) return LocalVoiceCommandResult.NO_MATCH

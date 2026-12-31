@@ -97,10 +97,11 @@ internal class AudioCaptureLoop(
     private val canListen: () -> Boolean,
     private val muteCallInput: (captureStartElapsedMs: Long, nowElapsedMs: Long) -> Boolean = { _, _ -> false },
     private val onWake: (Long) -> Unit,
-    /** True while the post-wake local command check is collecting audio; wake hits are ignored then. */
-    private val isLocalCommandCapturing: () -> Boolean = { false },
-    /** Receives every 24 kHz mic frame captured while no call is active. */
-    private val onIdleFrame: (ByteArray) -> Unit = {},
+    /** Receives every 24 kHz mic frame while idle on standby, for local command detection. */
+    private val onStandbyFrame: (ByteArray) -> Unit = {},
+    /** Called when standby listening is not allowed, so a partial utterance can be dropped. */
+    private val onStandbyInactive: () -> Unit = {},
+    private val localCommandReplyPlaying: () -> Boolean = { false },
     private val onOverflow: () -> Unit,
 ) {
     private var audioLoopJob: Job? = null
@@ -157,13 +158,6 @@ internal class AudioCaptureLoop(
                         )
 
                         val callActive = isCallActive()
-                        if (!callActive) {
-                            try {
-                                onIdleFrame(pcmBytes)
-                            } catch (e: Exception) {
-                                Log.w("EchoMuse", "Idle frame hook failed: ${e.message}")
-                            }
-                        }
                         if (callActive) {
                             val callFrame = if (soundSuppressed) ByteArray(pcmBytes.size) else pcmBytes
                             val callScale = if (soundSuppressed) 1.0 else captured.autoGainScale
@@ -253,10 +247,24 @@ internal class AudioCaptureLoop(
                                     captured.nativePcm,
                                     sampleRateHz = captured.nativeSampleRate,
                                 )
-                                if (shouldDetect && !isLocalCommandCapturing()) {
+                                if (shouldDetect) {
                                     woke = hit
                                 }
                             }
+                        }
+
+                        // Independent of the wake-word toggle: Alexa command listening only needs standby.
+                        val standbyListen = !callActive && canListen() && !inCooldown && !soundSuppressed &&
+                            !hwMuted && curState.effectiveStage == ScreenStage.STANDBY && !curState.wakeTuning &&
+                            activeRequest == null && !localCommandReplyPlaying()
+                        if (standbyListen) {
+                            try {
+                                onStandbyFrame(pcmBytes)
+                            } catch (e: Exception) {
+                                Log.w("EchoMuse", "Standby frame hook failed: ${e.message}")
+                            }
+                        } else {
+                            onStandbyInactive()
                         }
 
                         val cur = _state.value
