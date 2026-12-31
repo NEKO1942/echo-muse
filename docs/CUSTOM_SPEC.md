@@ -267,15 +267,19 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
   - `app/src/test/java/jp/nuits/echomuse/service/WeatherClientTest.kt`
   - `app/src/main/java/jp/nuits/echomuse/service/EchoMuseUiState.kt`（`weather: WeatherInfo? = null`）
   - `app/src/main/java/jp/nuits/echomuse/service/EchoMuseService.kt`（`EchoMuseRuntime.startWeather()` / `stopWeather()`）
-  - `app/src/main/java/jp/nuits/echomuse/ui/MainActivity.kt`（`latestWeather` / `dateWithWeather()` / `updateClockText()`）
+  - `app/src/main/java/jp/nuits/echomuse/ui/MainActivity.kt`（`latestWeather` / `dateWithWeather()` / `updateClockText()` / `weatherIconRes()`）
+  - `app/src/main/res/drawable/ic_weather_*.xml`（天気アイコン 8 種: `sun` / `moon` / `partly_cloudy` / `cloud` / `fog` / `rain` / `snow` / `thunder`）
 - **取得仕様**:
   - API: `https://api.open-meteo.com/v1/forecast?latitude=35.6762&longitude=139.6503&current=temperature_2m,weather_code,is_day&timezone=Asia%2FTokyo`（無料・API キー不要）
   - `EchoMuseService.onCreate()` で `WeatherClient` を開始し、`StateFlow<WeatherInfo?>` を `_state.weather` に反映する。`onDestroy()` で停止する。
   - 取得間隔: 成功時は **15 分**ごと、失敗時は **2 分**後に再試行。一時的な失敗では直前の正常値を保持し、一度も取得できていない場合のみ `null`（日付のみ表示）。
   - 気温は四捨五入して整数の °C で保持する。
-  - WMO 天気コードの変換: `0` 快晴 / `1, 2` 晴れ / `3` くもり / `45, 48` 霧 / `51, 53, 55, 56, 57` 霧雨 / `61, 63, 65, 66, 67, 80, 81, 82` 雨 / `71, 73, 75, 77, 85, 86` 雪 / `95, 96, 99` 雷雨 / その他 不明。
+  - WMO 天気コードの日本語ラベル（ログ出力用。画面には表示しない）: `0` 快晴 / `1, 2` 晴れ / `3` くもり / `45, 48` 霧 / `51, 53, 55, 56, 57` 霧雨 / `61, 63, 65, 66, 67, 80, 81, 82` 雨 / `71, 73, 75, 77, 85, 86` 雪 / `95, 96, 99` 雷雨 / その他 不明。
 - **表示仕様**:
-  - 通常待機画面の `dateTextView` とスライドショーの `slideshowDateView` に、日付と同じ行で `12月31日 木曜日  ・  霧雨 4°C` の形式で表示する（`WeatherInfo.formatCompact()` = `天気 気温°C`）。天気記号の絵文字は字形欠けを避けるため使わず、日本語ラベルのみ。
+  - 通常待機画面の `dateTextView` とスライドショーの `slideshowDateView` に、日付と同じ行で `12月31日 木曜日   [天気アイコン] 4°C` の形式で表示する。日本語の天気名（「霧雨」「晴れ」など）は表示しない。
+  - 天気アイコンは既存 UI と同じ白い線画スタイルの 24×24 ベクター drawable。`WeatherClient.kt` の `enum class WeatherIcon`（`SUN` / `MOON` / `PARTLY_CLOUDY` / `CLOUD` / `FOG` / `RAIN` / `SNOW` / `THUNDER`）と `weatherIconFor(code, isDay)` で選ぶ: `0, 1` 昼は太陽・夜は月 / `2` 晴れ時々くもり / `3` くもり（不明コードのフォールバックも） / `45, 48` 霧 / `51..67, 80..82` 雨 / `71..77, 85..86` 雪 / `95..99` 雷雨。
+  - `SpannableStringBuilder` ＋ `ImageSpan(drawable, ImageSpan.ALIGN_CENTER)` でアイコンを文字の縦中央に揃えて埋め込む。アイコンの大きさは `(textView.textSize * 1.15).toInt()` px とし、通常待機（26px）・Spotify カード表示時のコンパクト表示（20px）・スライドショー（26px）で自動的に拡縮する。
+  - 再描画判定は文字列比較ではなく、日付・天気コード・昼夜・気温・文字サイズをまとめたキー（`dateRenderKey()`）で行う。Spotify カードの表示／非表示で文字サイズが切り替わったときは `renderSpotifyCard()` から `updateClockText()` を呼び、アイコンの大きさをすぐ更新する。
   - `dateTextView` は幅 `410` → `426` に広げ、両方の日付ビューに `maxLines = 1` ＋ `ellipsize = END` を設定。Spotify カード表示時のコンパクト表示（文字サイズ `20`）でも収まる。スライドショー側は幅 `440` のままで、右下の Spotify カード（`x: 500`）とは重ならない。
   - 通常待機画面では `standbyClockContainer` 内にあるため、焼き付き防止の `StandbyMotion` の移動にも追従する。
   - `st.weather` の変化時（`renderState()`）と 1 秒ごとの時計更新（`updateClockText()`）の両方で更新する。
@@ -304,14 +308,15 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
 | `529c554` | `feat: allow entering slideshow mode from the Muse suspended screen` |
 | `7409ab8` | `機能追加: neko配信によるMP4動画壁紙スライドショーモードを実装` |
 | `c799509` | `機能追加: 写真・動画スライドショーに左右スワイプでの送り・戻し操作を追加` |
-| （本コミット） | `機能追加: Open-Meteoによる東京の天気・気温表示を待機画面とスライドショーに追加` |
+| `a537ad6` | `機能追加: Open-Meteoによる東京の天気・気温表示を待機画面とスライドショーに追加` |
+| （本コミット） | `改善: 天気表示を日本語テキストからベクターアイコン＋気温に変更` |
 
 ---
 
 ## 6. 今後の作業・注意点
 
 - **GitHub への push**: 上記コミット群はまだローカル `main` にのみ存在。公開／同期する場合は `git push origin main` を実行する。
-- **ユニットテスト**: 新機能追加時は必ず `.\gradlew.bat :app:testDebugUnitTest` で全件通過を確認してからインストールすること（天気・気温表示追加時点で 93 件すべて通過）。
+- **ユニットテスト**: 新機能追加時は必ず `.\gradlew.bat :app:testDebugUnitTest` で全件通過を確認してからインストールすること（天気アイコン化の時点で 94 件すべて通過）。
 - **`neko` の再起動対策**: まだの場合は `ssh NEKO` で `sudo loginctl enable-linger neko` を実行しておくと、サーバー再起動後も `irodori-tts.service` が自動起動する。
 
 

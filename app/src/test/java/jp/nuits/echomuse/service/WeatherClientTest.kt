@@ -54,6 +54,24 @@ class WeatherClientTest {
     }
 
     @Test
+    fun choosesWeatherIconsByCodeAndDayNight() {
+        assertEquals(WeatherIcon.SUN, weatherIconFor(0, true))
+        assertEquals(WeatherIcon.MOON, weatherIconFor(0, false))
+        assertEquals(WeatherIcon.SUN, weatherIconFor(1, true))
+        assertEquals(WeatherIcon.MOON, weatherIconFor(1, false))
+        assertEquals(WeatherIcon.PARTLY_CLOUDY, weatherIconFor(2, true))
+        assertEquals(WeatherIcon.PARTLY_CLOUDY, weatherIconFor(2, false))
+        assertEquals(WeatherIcon.CLOUD, weatherIconFor(3, true))
+        for (c in listOf(45, 48)) assertEquals(WeatherIcon.FOG, weatherIconFor(c, true))
+        for (c in 51..67) assertEquals(WeatherIcon.RAIN, weatherIconFor(c, false))
+        for (c in 80..82) assertEquals(WeatherIcon.RAIN, weatherIconFor(c, true))
+        for (c in 71..77) assertEquals(WeatherIcon.SNOW, weatherIconFor(c, true))
+        for (c in 85..86) assertEquals(WeatherIcon.SNOW, weatherIconFor(c, false))
+        for (c in 95..99) assertEquals(WeatherIcon.THUNDER, weatherIconFor(c, true))
+        for (c in listOf(-1, 4, 50, 68, 78, 83, 100)) assertEquals(WeatherIcon.CLOUD, weatherIconFor(c, true))
+    }
+
+    @Test
     fun rejectsInvalidOrIncompleteJson() {
         assertNull(parseOpenMeteoJson("", 0L))
         assertNull(parseOpenMeteoJson("   ", 0L))

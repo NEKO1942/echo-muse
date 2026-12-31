@@ -18,6 +18,21 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
+/** Weather icon shown beside the date. */
+enum class WeatherIcon { SUN, MOON, PARTLY_CLOUDY, CLOUD, FOG, RAIN, SNOW, THUNDER }
+
+/** Chooses the icon for a WMO weather code; clear skies use the sun by day and the moon by night. */
+fun weatherIconFor(code: Int, isDay: Boolean): WeatherIcon = when (code) {
+    0, 1 -> if (isDay) WeatherIcon.SUN else WeatherIcon.MOON
+    2 -> WeatherIcon.PARTLY_CLOUDY
+    3 -> WeatherIcon.CLOUD
+    45, 48 -> WeatherIcon.FOG
+    in 51..67, in 80..82 -> WeatherIcon.RAIN
+    in 71..77, in 85..86 -> WeatherIcon.SNOW
+    in 95..99 -> WeatherIcon.THUNDER
+    else -> WeatherIcon.CLOUD
+}
+
 /** Current weather for the fixed location (Tokyo). */
 data class WeatherInfo(
     val temperatureC: Int,

@@ -30,7 +30,10 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.ImageSpan
 import android.text.TextWatcher
 import android.util.Log
 import android.util.TypedValue
@@ -77,7 +80,9 @@ import jp.nuits.echomuse.service.ErrorSeverity
 import jp.nuits.echomuse.service.MediaAccessService
 import jp.nuits.echomuse.service.ScreenStage
 import jp.nuits.echomuse.service.SpotifyNowPlaying
+import jp.nuits.echomuse.service.WeatherIcon
 import jp.nuits.echomuse.service.WeatherInfo
+import jp.nuits.echomuse.service.weatherIconFor
 import jp.nuits.echomuse.service.WakeTest
 import jp.nuits.muse.protocol.AvatarAssets
 import jp.nuits.muse.protocol.GadgetStateStore
@@ -277,6 +282,8 @@ class MainActivity : Activity() {
     private lateinit var clockTextView: TextView
     private lateinit var dateTextView: TextView
     private var latestWeather: WeatherInfo? = null
+    private var standbyDateRenderKey: String? = null
+    private var slideshowDateRenderKey: String? = null
     private lateinit var pinnedNoticeView: TextView
     private lateinit var standbyClockContainer: FrameLayout
     private lateinit var spotifyCard: FrameLayout
@@ -1869,26 +1876,62 @@ class MainActivity : Activity() {
             .show()
     }
 
-    /** Date plus Tokyo weather, e.g. "12月31日 木曜日  ・  晴れ 8°C". Date only until weather is fetched. */
-    private fun dateWithWeather(dateText: String): String {
-        val w = latestWeather ?: return dateText
-        return dateText + "  ・  " + w.formatCompact()
+    private fun weatherIconRes(icon: WeatherIcon): Int = when (icon) {
+        WeatherIcon.SUN -> R.drawable.ic_weather_sun
+        WeatherIcon.MOON -> R.drawable.ic_weather_moon
+        WeatherIcon.PARTLY_CLOUDY -> R.drawable.ic_weather_partly_cloudy
+        WeatherIcon.CLOUD -> R.drawable.ic_weather_cloud
+        WeatherIcon.FOG -> R.drawable.ic_weather_fog
+        WeatherIcon.RAIN -> R.drawable.ic_weather_rain
+        WeatherIcon.SNOW -> R.drawable.ic_weather_snow
+        WeatherIcon.THUNDER -> R.drawable.ic_weather_thunder
     }
+
+    /**
+     * Date plus a weather icon and temperature, e.g. "12月31日 木曜日  [icon] 4°C".
+     * The icon is sized from the view's current text size, so it follows the normal (26px),
+     * Spotify-compact (20px) and slideshow (26px) date sizes. Date only until weather is fetched.
+     */
+    private fun dateWithWeather(dateText: String, view: TextView): CharSequence {
+        val w = latestWeather ?: return dateText
+        val drawable = getDrawable(weatherIconRes(weatherIconFor(w.weatherCode, w.isDay)))?.mutate()
+            ?: return dateText + "  " + w.temperatureC + "°C"
+        val size = (view.textSize * 1.15f).toInt().coerceAtLeast(1)
+        drawable.setBounds(0, 0, size, size)
+        val sb = SpannableStringBuilder(dateText)
+        sb.append("   ")
+        val start = sb.length
+        sb.append("\uFFFC")
+        sb.setSpan(ImageSpan(drawable, ImageSpan.ALIGN_CENTER), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        sb.append(" " + w.temperatureC + "°C")
+        return sb
+    }
+
+    /** Identifies what a date view currently shows, including the text size that scales the icon. */
+    private fun dateRenderKey(dateText: String, view: TextView): String =
+        dateText + "|" + (latestWeather?.let { it.weatherCode.toString() + "/" + it.isDay + "/" + it.temperatureC } ?: "-") +
+            "|" + view.textSize
 
     private fun updateClockText() {
         if (!::clockTextView.isInitialized) return
         val now = LocalDateTime.now()
         val timeText = TIME_FMT.format(now)
-        val dateText = dateWithWeather(DateTimeFormatter.ofPattern(getString(R.string.standby_date_pattern), Locale.getDefault()).format(now))
+        val dateText = DateTimeFormatter.ofPattern(getString(R.string.standby_date_pattern), Locale.getDefault()).format(now)
         if (clockTextView.text.toString() != timeText) {
             clockTextView.text = timeText
         }
-        if (dateTextView.text.toString() != dateText) {
-            dateTextView.text = dateText
+        val standbyKey = dateRenderKey(dateText, dateTextView)
+        if (standbyDateRenderKey != standbyKey) {
+            standbyDateRenderKey = standbyKey
+            dateTextView.text = dateWithWeather(dateText, dateTextView)
         }
         if (::slideshowClockView.isInitialized) {
             if (slideshowClockView.text.toString() != timeText) slideshowClockView.text = timeText
-            if (slideshowDateView.text.toString() != dateText) slideshowDateView.text = dateText
+            val slideshowKey = dateRenderKey(dateText, slideshowDateView)
+            if (slideshowDateRenderKey != slideshowKey) {
+                slideshowDateRenderKey = slideshowKey
+                slideshowDateView.text = dateWithWeather(dateText, slideshowDateView)
+            }
         }
     }
 
@@ -2395,6 +2438,7 @@ class MainActivity : Activity() {
                 setFrame(clockTextView, height = 170)
                 dateTextView.setTextSize(TypedValue.COMPLEX_UNIT_PX, 26f)
                 setFrame(dateTextView, top = 157, height = 42)
+                updateClockText()
             }
             if (pinnedNoticeView.visibility != View.VISIBLE) pinnedNoticeView.visibility = View.VISIBLE
             return
@@ -2405,6 +2449,7 @@ class MainActivity : Activity() {
             setFrame(clockTextView, height = 108)
             dateTextView.setTextSize(TypedValue.COMPLEX_UNIT_PX, 20f)
             setFrame(dateTextView, top = 106, height = 32)
+            updateClockText()
         }
         val noticeVisibility = if (st.linkConnected) View.GONE else View.VISIBLE
         if (pinnedNoticeView.visibility != noticeVisibility) pinnedNoticeView.visibility = noticeVisibility
