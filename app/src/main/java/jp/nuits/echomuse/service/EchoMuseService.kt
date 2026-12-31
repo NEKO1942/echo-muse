@@ -334,10 +334,15 @@ object EchoMuseRuntime {
     private val preRollBuffer = PreRollFrameBuffer()
     private val wakeCalls = WakeCallGuard()
 
-    // ---- Standby local voice command ("アレクサ、パソコンつけて" -> Wake-on-LAN on neko) ----
-    private val localCommandClient = LocalVoiceCommandClient()
-    private val standbyDetector = StandbyUtteranceDetector()
-    private val standbyGate = StandbyCommandGate()
+    // ---- Two-stage local command ("アレクサ" -> listen -> "パソコンつけて" -> Wake-on-LAN on neko) ----
+    private val localCommandClient = LocalVoiceCommandClient(endpoint = LocalVoiceCommandClient.LOCAL_COMMAND_ENDPOINT)
+    private val alexaWakeStream = AlexaWakeStreamClient { onAlexaWake() }
+    private val localCommandLock = Any()
+    @Volatile
+    private var localCommandModeActive = false
+    private var localCommandRecorder: LocalCommandRecorder? = null
+    private var localCommandSeq = 0L
+    private val standbyPreRoll = ArrayDeque<ByteArray>()
     @Volatile
     private var localCommandReplyActive = false
 
@@ -353,8 +358,9 @@ object EchoMuseRuntime {
         },
         onWake = { generation -> startVoiceCall(wakeGeneration = generation) },
         onStandbyFrame = { frame -> onStandbyMicFrame(frame) },
-        onStandbyInactive = { standbyDetector.reset() },
+        onStandbyInactive = { onStandbyListeningInactive() },
         localCommandReplyPlaying = { localCommandReplyActive || sbv2TtsPlayer.isBusy() },
+        localCommandModeActive = { localCommandModeActive },
     ) {
         hangupCall("input_overflow")
         _state.update {
@@ -866,41 +872,122 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     private fun onStandbyMicFrame(frame: ByteArray) {
-        val utterance = standbyDetector.offer(frame) ?: return
-        if (!standbyGate.tryStartRequest(SystemClock.elapsedRealtime())) {
-            Log.i("EchoMuse", "Standby utterance dropped (local command check busy or cooling down)")
+        if (localCommandModeActive) {
+            var done = false
+            var seq = 0L
+            synchronized(localCommandLock) {
+                val rec = localCommandRecorder ?: return
+                if (rec.offer(frame) == LocalCommandRecordState.DONE) {
+                    done = true
+                    seq = localCommandSeq
+                }
+            }
+            if (done) scope.launch { finishLocalCommandRecording(seq) }
             return
         }
-        scope.launch {
-            var matched = LocalVoiceCommandResult.NO_MATCH
-            try {
-                matched = withContext(Dispatchers.IO) {
-                    try {
-                        localCommandClient.check(utterance)
-                    } catch (e: Exception) {
-                        Log.w("EchoMuse", "Local voice command check failed: ${e.message}")
-                        LocalVoiceCommandResult.NO_MATCH
-                    }
-                }
-            } finally {
-                standbyGate.finishRequest(SystemClock.elapsedRealtime(), matched.matched && matched.command == "wol_pc")
-            }
-            val st = _state.value
-            val standby = st.effectiveStage == ScreenStage.STANDBY
-            Log.i(
-                "EchoMuse",
-                "Standby local command check: audio=${utterance.size * 1000L / 32000L}ms matched=${matched.matched} " +
-                    "command=${matched.command} transcript='${matched.transcript}' standby=$standby call=${isCallActive}",
+        synchronized(localCommandLock) {
+            standbyPreRoll.addLast(frame.copyOf())
+            while (standbyPreRoll.size > 8) standbyPreRoll.removeFirst()
+        }
+        alexaWakeStream.start()
+        alexaWakeStream.setStreaming(!localCommandReplyActive)
+        alexaWakeStream.offer24k(frame)
+    }
+
+    private fun onStandbyListeningInactive() {
+        if (localCommandModeActive && isCallActive) {
+            cancelLocalCommandMode("muse call started")
+        }
+        alexaWakeStream.setStreaming(false)
+    }
+
+    private fun onAlexaWake() {
+        val st = _state.value
+        if (isCallActive || localCommandModeActive || localCommandReplyActive ||
+            st.effectiveStage != ScreenStage.STANDBY || st.wakeTuning
+        ) {
+            Log.i("EchoMuse", "Alexa wake ignored (call=${isCallActive} mode=$localCommandModeActive stage=${st.effectiveStage})")
+            return
+        }
+        synchronized(localCommandLock) {
+            localCommandSeq++
+            val rec = LocalCommandRecorder()
+            rec.addPreRoll(standbyPreRoll.toList())
+            localCommandRecorder = rec
+            localCommandModeActive = true
+        }
+        alexaWakeStream.setStreaming(false)
+        Log.i("EchoMuse", "Alexa wake: entering local command listening mode")
+        EarconPlayer.playReadyChime()
+        wakeDisplayAndBringToFront()
+        _state.update {
+            it.copy(
+                callPhase = CallPhase.CONNECTING,
+                transcriptText = "",
+                errorSeverity = ErrorSeverity.NONE,
+                errorMessage = "",
             )
-            if (standbyGate.shouldSpeak(matched.matched, matched.command, isCallActive, standby, localCommandReplyActive)) {
-                speakLocalCommandReply(matched.reply.ifBlank { DEFAULT_WOL_REPLY })
+        }
+        val seq = localCommandSeq
+        scope.launch {
+            delay(4_800L)
+            if (localCommandModeActive && seq == localCommandSeq) finishLocalCommandRecording(seq)
+        }
+    }
+
+    private fun cancelLocalCommandMode(reason: String) {
+        val wasActive: Boolean
+        synchronized(localCommandLock) {
+            wasActive = localCommandModeActive
+            localCommandModeActive = false
+            localCommandRecorder = null
+            localCommandSeq++
+        }
+        if (wasActive) {
+            Log.i("EchoMuse", "Local command listening mode cancelled: $reason")
+            _state.update {
+                if (!isCallActive && it.callPhase == CallPhase.CONNECTING) it.copy(callPhase = CallPhase.IDLE) else it
+            }
+        }
+    }
+
+    private suspend fun finishLocalCommandRecording(seq: Long) {
+        val rec: LocalCommandRecorder
+        synchronized(localCommandLock) {
+            if (!localCommandModeActive || seq != localCommandSeq) return
+            rec = localCommandRecorder ?: return
+            localCommandRecorder = null
+        }
+        val pcm = rec.pcm16k()
+        val matched = withContext(Dispatchers.IO) {
+            try {
+                localCommandClient.check(pcm)
+            } catch (e: Exception) {
+                Log.w("EchoMuse", "Local command request failed: ${e.message}")
+                LocalVoiceCommandResult.NO_MATCH
+            }
+        }
+        synchronized(localCommandLock) {
+            if (!localCommandModeActive || seq != localCommandSeq) return
+            localCommandModeActive = false
+        }
+        Log.i(
+            "EchoMuse",
+            "Local command result: audio=${pcm.size * 1000L / 32000L}ms speech=${rec.speechStarted} peakRms=${rec.peakRms.toInt()} " +
+                "matched=${matched.matched} command=${matched.command} transcript='${matched.transcript}' call=${isCallActive}",
+        )
+        if (isCallActive) return
+        if (matched.matched && matched.command == "wol_pc") {
+            speakLocalCommandReply(matched.reply.ifBlank { DEFAULT_WOL_REPLY })
+        } else {
+            _state.update {
+                if (!isCallActive && it.callPhase == CallPhase.CONNECTING) it.copy(callPhase = CallPhase.IDLE) else it
             }
         }
     }
 
     private fun speakLocalCommandReply(reply: String) {
         localCommandReplyActive = true
-        standbyDetector.reset()
         wakeDisplayAndBringToFront()
         _state.update {
             it.copy(
@@ -931,6 +1018,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     fun startVoiceCall(threadId: String? = null, wakeGeneration: Long? = null): Boolean {
+        if (localCommandModeActive) cancelLocalCommandMode("Muse call requested")
         if (localCommandReplyActive) {
             localCommandReplyActive = false
             sbv2TtsPlayer.flush()
@@ -1383,6 +1471,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     }
 
     fun hangupCall(reason: String = "user_hangup", expectedCall: Long? = null) {
+        if (expectedCall == null && localCommandModeActive) cancelLocalCommandMode("hangup tapped")
         var jobToCancel: Job? = null
         var callToStop: RealtimeCall? = null
         var wasActive = false

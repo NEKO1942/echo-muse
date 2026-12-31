@@ -102,6 +102,8 @@ internal class AudioCaptureLoop(
     /** Called when standby listening is not allowed, so a partial utterance can be dropped. */
     private val onStandbyInactive: () -> Unit = {},
     private val localCommandReplyPlaying: () -> Boolean = { false },
+    /** Local command listening mode keeps receiving mic frames even though the UI shows a call-like phase. */
+    private val localCommandModeActive: () -> Boolean = { false },
     private val onOverflow: () -> Unit,
 ) {
     private var audioLoopJob: Job? = null
@@ -187,7 +189,7 @@ internal class AudioCaptureLoop(
                             curState.wakeWordEnabled &&
                             curState.suspendedVmId == null &&
                             curState.isPaired &&
-                            curState.effectiveStage == ScreenStage.STANDBY &&
+                            (curState.effectiveStage == ScreenStage.STANDBY || localCommandModeActive()) &&
                             !hwMuted
                         val shouldDetect = !curState.wakeTuning && canMonitorAudio
                         val willFeed = shouldDetect || request != null
@@ -255,8 +257,9 @@ internal class AudioCaptureLoop(
 
                         // Independent of the wake-word toggle: Alexa command listening only needs standby.
                         val standbyListen = !callActive && canListen() && !inCooldown && !soundSuppressed &&
-                            !hwMuted && curState.effectiveStage == ScreenStage.STANDBY && !curState.wakeTuning &&
-                            activeRequest == null && !localCommandReplyPlaying()
+                            !hwMuted && !curState.wakeTuning && activeRequest == null &&
+                            (localCommandModeActive() ||
+                                (curState.effectiveStage == ScreenStage.STANDBY && !localCommandReplyPlaying()))
                         if (standbyListen) {
                             try {
                                 onStandbyFrame(pcmBytes)

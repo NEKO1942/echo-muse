@@ -82,5 +82,6 @@ internal class LocalVoiceCommandClient(
     companion object {
         private const val TAG = "LocalVoiceCommand"
         const val DEFAULT_ENDPOINT = "http://192.168.1.5:18891/api/voice-command"
+        const val LOCAL_COMMAND_ENDPOINT = "http://192.168.1.5:18891/api/local-command"
     }
 }
