@@ -1342,6 +1342,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     if (threadId == null && destination != null) {
                         check(chats?.vmId == session.vmId) { "Call aborted because chat destination Muse changed" }
                     }
+                    var voiceCall: RealtimeVoiceCall? = null
                     val call: RealtimeCall = if (useVideoCall) {
                         RealtimeVideoCall(
                             session = session,
@@ -1367,8 +1368,19 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                             overallTimeoutSec = timeoutSec,
                             overallGraceSec = CALL_OVERALL_GRACE_SEC,
                             onRemoteCleanupFailed = cleanupFailure(session),
-                            onEvent = events::onVoice,
-                        )
+                            onEvent = { ev ->
+                                val endedReason = voiceCall?.reason
+                                // SDK shutdown flushes its own audio before call.run() returns.
+                                // Preserve Seia's pending audio until the remote-end drain finishes.
+                                val preserveTts = ev is jp.nuits.muse.protocol.VoiceCallEvent.PlaybackFlushed &&
+                                    endedReason != null && shouldDrainTtsOnCallEnd(endedReason)
+                                if (preserveTts) {
+                                    Log.i(TAG, "Preserving Seia TTS during SDK shutdown: reason=" + endedReason)
+                                } else {
+                                    events.onVoice(ev)
+                                }
+                            },
+                        ).also { voiceCall = it }
                     }
                     synchronized(callLock) {
                         if (!isCallGenActive(callGen)) return
@@ -1382,7 +1394,8 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     CallDiagnostics.record("call", reason)
                     Log.i(TAG, "Call ended: reason=${reason} ttsBusy=${sbv2TtsPlayer.isBusy()}")
                     // The SDK only drains Muse's original audio. Let Seia's reply finish if Muse closed the stream.
-                    if (reason == "remote_end" && sbv2TtsPlayer.isBusy()) {
+                    if (shouldDrainTtsOnCallEnd(reason) && isCallGenActive(callGen) && sbv2TtsPlayer.isBusy()) {
+                        Log.i(TAG, "Waiting for Seia TTS before closing call: reason=" + reason)
                         withTimeoutOrNull((CALL_OVERALL_GRACE_SEC * 1000).toLong()) {
                             while (isCallGenActive(callGen) && sbv2TtsPlayer.isBusy()) {
                                 events.syncReplyState()

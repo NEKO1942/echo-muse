@@ -118,7 +118,7 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
   - ストリーミングで届く `TranscriptDelta` / `TranscriptDone` を `Sbv2SentenceBuffer` で文単位に分割し、`POST http://192.168.1.5:18889/v1/audio/speech` へ送信（認証トークンおよび話者 ID は `Sbv2TtsPlayer.kt` 内に定義。話者 `seia` ID: `de863f21-0f74-460b-bbf5-7aeddc113a84`）。
   - **重要（ストリーミング WAV 対応）**: `irodori-server` が返す WAV はストリーミング形式のため、`data` チャンクサイズが `0xFFFFFFFF`（符号付き Int で `-1`）になる。`Sbv2TtsPlayer.playWav()` では `size <= 0 || size > remaining` の場合に残りバイト長を使うことで正常再生している。
   - `isBusy()` を `shouldMuteCallMicForSound` に接続し、再生中のマイク回り込み（エコー）と無音タイムアウトを防止。
-  - `CallReplyMonitor` により、Muse の思考中、返答テキストの受信途中（未完了の文を含む）、TTS のキュー待ち・音声合成・再生・残響中は無音タイマーを停止。TTS 再生中は `SPEAKING`、思考・合成中は `THINKING` と表示し、返答終了後に `LISTENING` へ戻して無音時間を最初から計測する。Muse 側が通常終了した場合も、再生待ちの Seia 音声を待ってから通話を閉じる。通話終了理由は `Call ended:` としてログに記録する。
+  - `CallReplyMonitor` により、Muse の思考中、返答テキストの受信途中（未完了の文を含む）、TTS のキュー待ち・音声合成・再生・残響中は無音タイマーを停止。TTS 再生中は `SPEAKING`、思考・合成中は `THINKING` と表示し、返答終了後に `LISTENING` へ戻して無音時間を最初から計測する。Muse 側が終了した場合（`remote_stop`・`remote_end`）やビデオ通信が切れた場合（`media_lost`）は、SDK の終了処理によるフラッシュから Seia の音声を保護し、再生待ちの音声を待ってから通話を閉じる。手動の終了（`user_hangup`・`back_button`）では待たずに停止する。通話終了理由は `Call ended:` としてログに記録する。
 - **`neko` 側の運用確認コマンド**:
   ```bash
   ssh NEKO "systemctl --user status irodori-tts.service --no-pager"
