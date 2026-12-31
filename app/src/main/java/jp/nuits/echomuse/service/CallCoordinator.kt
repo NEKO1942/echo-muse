@@ -20,7 +20,7 @@ internal class CallCoordinator(
         active: () -> Boolean,
         silenceTimer: CallSilenceTimer,
         playReady: () -> Unit,
-    ) : this(_state, active, silenceTimer, { _, _ -> }, { _, _ -> }, {}, playReady)
+    ) : this(_state, active, silenceTimer, playReady, { _, _ -> }, { _, _ -> }, {})
 
     private val transcript = CallTranscript()
 
@@ -116,5 +116,6 @@ internal fun sanitizeDisplayText(raw: String): String =
             if (ch == '\n' || ch == '\t' || ch.code >= 0x20) append(ch)
         }
     }
+
 
 
