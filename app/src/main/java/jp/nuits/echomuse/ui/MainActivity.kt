@@ -1,4 +1,4 @@
-package jp.nuits.echomuse.ui
+﻿package jp.nuits.echomuse.ui
 
 import android.Manifest
 import jp.nuits.echomuse.R
@@ -277,6 +277,7 @@ class MainActivity : Activity() {
     private lateinit var spotifyArtView: ImageView
     private lateinit var spotifyTitleView: TextView
     private lateinit var spotifyArtistView: TextView
+    private lateinit var spotifyTimeView: TextView
     private lateinit var spotifyProgressFill: View
     private var spotifyCompactApplied: Boolean? = null
     private var spotifyArtUrl: String? = null
@@ -723,7 +724,13 @@ class MainActivity : Activity() {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
-            spotifyCard.place(spotifyArtistView, 92, 42, 326, 22)
+            spotifyCard.place(spotifyArtistView, 92, 42, 214, 22)
+            spotifyTimeView = label("", 12).apply {
+                setTextColor(0xFFB8C6E0.toInt())
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                maxLines = 1
+            }
+            spotifyCard.place(spotifyTimeView, 310, 42, 108, 22)
             spotifyCard.place(View(context).apply { background = roundedBg(0x33FFFFFF, 3f) }, 92, 74, 326, 5)
             spotifyProgressFill = View(context).apply { background = roundedBg(0xFF1DB954.toInt(), 3f) }
             spotifyCard.place(spotifyProgressFill, 92, 74, 0, 5)
@@ -1852,9 +1859,24 @@ class MainActivity : Activity() {
 
     private fun applySpotifyProgress(track: SpotifyNowPlaying) {
         val elapsed = (System.currentTimeMillis() - track.updatedAtMs).coerceAtLeast(0L)
-        val position = track.progressMs + elapsed
+        val rawPosition = track.progressMs + elapsed
+        val position = if (track.durationMs > 0L) rawPosition.coerceIn(0L, track.durationMs) else rawPosition.coerceAtLeast(0L)
         val fraction = if (track.durationMs > 0L) (position.toFloat() / track.durationMs).coerceIn(0f, 1f) else 0f
         setFrame(spotifyProgressFill, width = (326f * fraction).toInt())
+        val timeText = if (track.durationMs > 0L) {
+            "${formatTrackTime(position)} / ${formatTrackTime(track.durationMs)}"
+        } else {
+            ""
+        }
+        if (spotifyTimeView.text.toString() != timeText) spotifyTimeView.text = timeText
+    }
+
+    private fun formatTrackTime(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val h = totalSec / 3600L
+        val m = (totalSec % 3600L) / 60L
+        val s = totalSec % 60L
+        return if (h > 0L) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
     }
 
     private fun updateSpotifyProgress() {
@@ -1902,3 +1924,4 @@ class MainActivity : Activity() {
 
 internal fun parseCallLimitMinutes(text: String): Int? =
     text.toIntOrNull()?.takeIf { it in 1..60 }
+
