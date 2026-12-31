@@ -97,6 +97,10 @@ internal class AudioCaptureLoop(
     private val canListen: () -> Boolean,
     private val muteCallInput: (captureStartElapsedMs: Long, nowElapsedMs: Long) -> Boolean = { _, _ -> false },
     private val onWake: (Long) -> Unit,
+    /** True while the post-wake local command check is collecting audio; wake hits are ignored then. */
+    private val isLocalCommandCapturing: () -> Boolean = { false },
+    /** Receives every 24 kHz mic frame captured while no call is active. */
+    private val onIdleFrame: (ByteArray) -> Unit = {},
     private val onOverflow: () -> Unit,
 ) {
     private var audioLoopJob: Job? = null
@@ -153,6 +157,13 @@ internal class AudioCaptureLoop(
                         )
 
                         val callActive = isCallActive()
+                        if (!callActive) {
+                            try {
+                                onIdleFrame(pcmBytes)
+                            } catch (e: Exception) {
+                                Log.w("EchoMuse", "Idle frame hook failed: ${e.message}")
+                            }
+                        }
                         if (callActive) {
                             val callFrame = if (soundSuppressed) ByteArray(pcmBytes.size) else pcmBytes
                             val callScale = if (soundSuppressed) 1.0 else captured.autoGainScale
@@ -242,7 +253,7 @@ internal class AudioCaptureLoop(
                                     captured.nativePcm,
                                     sampleRateHz = captured.nativeSampleRate,
                                 )
-                                if (shouldDetect) {
+                                if (shouldDetect && !isLocalCommandCapturing()) {
                                     woke = hit
                                 }
                             }

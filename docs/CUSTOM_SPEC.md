@@ -48,6 +48,11 @@
   - 参照音声（30秒）: `~/irodori-tts/seia_ref_30s.wav`
   - systemd ユーザーサービス: `~/.config/systemd/user/irodori-tts.service`
   - 待ち受け: `0.0.0.0:18889`（Echo Show 5 からは LAN 経由で `http://192.168.1.5:18889/v1/audio/speech` にアクセス）
+- **ローカル音声コマンド＋Wake-on-LAN サーバー**:
+  - 配置: `~/echo-muse-voice-cmd/`（Python venv `.venv`、`vosk`、モデル `vosk-model-small-ja-0.22`）
+  - 本体: `~/echo-muse-voice-cmd/voice_cmd_server.py`
+  - systemd ユーザーサービス: `~/.config/systemd/user/echo-muse-voice-cmd.service`（linger 有効のため再起動後も自動起動）
+  - 待ち受け: `0.0.0.0:18891`
 
 ---
 
@@ -315,6 +320,25 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
 - アクセシビリティ用の説明（`contentDescription`）には、通常時は「タップして話す」を設定する。
 - エラー時（再ペアリング・再接続）とマイク消音時は、メッセージに合わせて幅が広がる `WRAP_CONTENT` のピル型に切り替わる。高さは `54` px、最大幅は `438` px、文字サイズは `17` px、左右の余白は `20` px。通常状態に戻ると円形のマイクボタンに戻る。
 - Spotify カード（表示時の下端 `y: 357`）との間隔は `15` px。Spotify カードの表示・非表示にかかわらず同じ位置に配置し、重ならない。
+
+
+### 4.8 ウェイクワード後のローカル音声コマンド（「パソコンつけて」→ Wake-on-LAN）
+- **目的**: アレクサ時代の「パソコンつけて」による Windows PC の電源オン（Wake-on-LAN）を、Muse を経由せずに復活させる。通常の Muse 音声会話はそのまま使える。
+- **ウェイクワード**: Echo Show 5 上の Echo Muse が使うウェイクワードエンジンは SDK 同梱の **「Hey Muse」** 固定で、「アレクサ」には反応しない。そのため実際の呼びかけは「Hey Muse、パソコンつけて」になる（「アレクサ」で起動したい場合は別途アレクサ用ウェイクワード検出の追加が必要）。
+- **neko 側サーバー** (`echo-muse-voice-cmd.service`, `192.168.1.5:18891`):
+  - `GET /health` → `{"ok": true, "model": "vosk-model-small-ja-0.22", "wol_mac": "04:7C:16:D4:9D:82"}`
+  - `POST /api/wol` → WOL マジックパケット（`0xFF` × 6 ＋ MAC × 16）を UDP ブロードキャスト（`192.168.1.255` / `255.255.255.255` のポート 9・7）へ送信。
+  - `POST /api/voice-command` → 16 kHz / 16-bit / モノラル PCM（WAV も可、RIFF ヘッダーを自動判定）を Vosk 日本語小型モデルで認識。
+  - 判定: 認識結果を正規化（空白・記号除去、全角→半角、カタカナ→ひらがな、漢字表記の統一）し、PC を指す語（パソコン・PC・ピーシー・デスクトップ）と起動の意図（つけて・起動・電源・オン・立ち上げ・入れて など）の両方を含み、かつ停止の語（消して・切って・シャットダウン・オフ・止めて など）を含まない場合に `wol_pc` として一致。
+  - 一致時は WOL を `04:7C:16:D4:9D:82`（Windows PC の Intel I225-V 有線 LAN）へ送信し、`{"matched": true, "command": "wol_pc", "reply": "パソコンの電源を入れました。", ...}` を返す。不一致時は `{"matched": false, ...}`。
+- **Echo Muse 側の流れ**:
+  1. ウェイクワード検出後、すぐには Muse 通話を始めず、`PostWakeUtteranceBuffer` が既存マイクストリーム（24 kHz）の後続音声を集める。
+  2. 約 1.2 秒以内に発話が始まらなければ（ウェイクワードだけ言って黙った場合）`NO_SPEECH` としてすぐ Muse 通話へ進む。
+  3. 発話が始まったら、約 450 ms の無音が続いた時点、または最大約 2.6 秒で `READY` とし、16 kHz に変換して `LocalVoiceCommandClient` から `POST /api/voice-command` へ送る（接続 1.5 秒・読み取り 2.5 秒）。
+  4. `matched == true` かつ `command == wol_pc` の場合は Muse 通話を開始せず、セイアの Irodori-TTS 音声で返答を再生し、通話画面の `SPEAKING` 表示（セイアの speaking モーション）にしてから待機画面へ戻る。
+  5. 不一致・`NO_SPEECH`・通信エラー・タイムアウトの場合は通常どおり Muse 通話を開始する（フェイルオープン）。判定中に録った音声は通話開始直後にプリロールバッファへ積み直し、Muse が質問の冒頭を聞き逃さないようにする。
+  6. 画面のマイクボタン（タップして話す）は従来どおり直接 Muse 通話を開始し、判定待ちがあれば取り消す。
+- **制約**: ウェイクワード経由の通話開始は、判定のため最大で約 1.2〜2.6 秒＋認識時間（neko 上で約 1.1 秒）遅れる。
 
 ---
 

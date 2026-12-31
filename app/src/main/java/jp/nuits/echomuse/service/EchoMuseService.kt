@@ -334,6 +334,18 @@ object EchoMuseRuntime {
     private val preRollBuffer = PreRollFrameBuffer()
     private val wakeCalls = WakeCallGuard()
 
+    // ---- Local voice command after the wake word (e.g. "パソコンつけて" -> Wake-on-LAN on neko) ----
+    private val localCommandClient = LocalVoiceCommandClient()
+    private val localCommandLock = Any()
+    @Volatile
+    private var localCommandCaptureActive = false
+    private var localCommandBuffer: PostWakeUtteranceBuffer? = null
+    private var localCommandWakeGeneration: Long? = null
+    @Volatile
+    private var localCommandReplyActive = false
+    private var localCommandSeq = 0L
+    private var pendingReplayFrames: List<ByteArray>? = null
+
     private val capture = AudioCaptureLoop(
         scope = scope,
         _state = _state,
@@ -344,7 +356,9 @@ object EchoMuseRuntime {
         muteCallInput = { captureStart, now ->
             shouldMuteCallMicForSound(nowElapsedMs = now, captureStartElapsedMs = captureStart)
         },
-        onWake = { generation -> startVoiceCall(wakeGeneration = generation) },
+        onWake = { generation -> onWakeWordDetected(generation) },
+        isLocalCommandCapturing = { localCommandCaptureActive },
+        onIdleFrame = { frame -> onIdleMicFrame(frame) },
     ) {
         hangupCall("input_overflow")
         _state.update {
@@ -851,7 +865,137 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
+    /**
+     * Wake word detected. Before connecting to Muse, collect the short utterance that follows and
+     * ask the local voice-command server on neko whether it is a local command. Fail-open: any
+     * problem falls through to the normal Muse call.
+     */
+    private fun onWakeWordDetected(generation: Long) {
+        if (localCommandReplyActive || isCallActive) {
+            startVoiceCall(wakeGeneration = generation)
+            return
+        }
+        synchronized(localCommandLock) {
+            localCommandSeq++
+            localCommandBuffer = PostWakeUtteranceBuffer()
+            localCommandWakeGeneration = generation
+            localCommandCaptureActive = true
+        }
+        Log.i("EchoMuse", "Wake word detected; checking for a local voice command")
+    }
+
+    private fun onIdleMicFrame(frame: ByteArray) {
+        if (!localCommandCaptureActive) return
+        var finished: PostWakeCaptureState? = null
+        var seq = 0L
+        synchronized(localCommandLock) {
+            val buffer = localCommandBuffer ?: return
+            val st = buffer.offer(frame)
+            if (st != PostWakeCaptureState.COLLECTING) {
+                localCommandCaptureActive = false
+                seq = localCommandSeq
+                finished = st
+            }
+        }
+        val result = finished ?: return
+        scope.launch { handleLocalCommandCapture(seq, result) }
+    }
+
+    /** Cancels a pending local command check (e.g. the user tapped to talk). Returns true if one was pending. */
+    private fun cancelLocalCommandCheck(): Boolean = synchronized(localCommandLock) {
+        val pending = localCommandCaptureActive || localCommandBuffer != null
+        localCommandSeq++
+        localCommandCaptureActive = false
+        localCommandBuffer = null
+        localCommandWakeGeneration = null
+        pending
+    }
+
+    private suspend fun handleLocalCommandCapture(seq: Long, result: PostWakeCaptureState) {
+        val buffer: PostWakeUtteranceBuffer
+        val generation: Long?
+        synchronized(localCommandLock) {
+            if (seq != localCommandSeq) return
+            buffer = localCommandBuffer ?: return
+            generation = localCommandWakeGeneration
+        }
+        var matched: LocalVoiceCommandResult = LocalVoiceCommandResult.NO_MATCH
+        if (result == PostWakeCaptureState.READY) {
+            matched = withContext(Dispatchers.IO) {
+                try {
+                    localCommandClient.check(buffer.pcm16k())
+                } catch (e: Exception) {
+                    Log.w("EchoMuse", "Local voice command check failed: ${e.message}")
+                    LocalVoiceCommandResult.NO_MATCH
+                }
+            }
+        }
+        val frames: List<ByteArray>
+        synchronized(localCommandLock) {
+            if (seq != localCommandSeq) return
+            frames = buffer.frames24k()
+            localCommandBuffer = null
+            localCommandWakeGeneration = null
+        }
+        Log.i(
+            "EchoMuse",
+            "Local voice command check: capture=$result audio=${buffer.elapsedMs}ms matched=${matched.matched} " +
+                "command=${matched.command} transcript='${matched.transcript}'",
+        )
+        if (matched.matched && matched.command == "wol_pc") {
+            speakLocalCommandReply(matched.reply.ifBlank { DEFAULT_WOL_REPLY })
+            return
+        }
+        // Not a local command: continue to Muse, replaying the audio captured during the check.
+        synchronized(localCommandLock) { pendingReplayFrames = frames }
+        try {
+            startVoiceCall(wakeGeneration = generation)
+        } finally {
+            synchronized(localCommandLock) { pendingReplayFrames = null }
+        }
+    }
+
+    private fun speakLocalCommandReply(reply: String) {
+        localCommandReplyActive = true
+        wakeDisplayAndBringToFront()
+        _state.update {
+            it.copy(
+                callPhase = CallPhase.SPEAKING,
+                transcriptText = reply,
+                errorSeverity = ErrorSeverity.NONE,
+                errorMessage = "",
+            )
+        }
+        sbv2TtsPlayer.onTranscriptDone("local-command", reply)
+        scope.launch {
+            try {
+                val startDeadline = SystemClock.elapsedRealtime() + 8_000L
+                // Wait for synthesis/playback to start, then for it to finish.
+                while (SystemClock.elapsedRealtime() < startDeadline && !sbv2TtsPlayer.isBusy()) delay(50L)
+                val endDeadline = SystemClock.elapsedRealtime() + 20_000L
+                while (SystemClock.elapsedRealtime() < endDeadline && sbv2TtsPlayer.isBusy()) delay(100L)
+            } finally {
+                if (localCommandReplyActive) {
+                    localCommandReplyActive = false
+                    _state.update {
+                        if (!isCallActive && it.callPhase == CallPhase.SPEAKING) {
+                            it.copy(callPhase = CallPhase.IDLE, transcriptText = "")
+                        } else it
+                    }
+                }
+            }
+        }
+    }
+
     fun startVoiceCall(threadId: String? = null, wakeGeneration: Long? = null): Boolean {
+        if (wakeGeneration == null && cancelLocalCommandCheck()) {
+            Log.i("EchoMuse", "Manual call cancelled the pending local voice command check")
+        }
+        if (localCommandReplyActive) {
+            localCommandReplyActive = false
+            sbv2TtsPlayer.flush()
+            _state.update { if (it.callPhase == CallPhase.SPEAKING) it.copy(callPhase = CallPhase.IDLE, transcriptText = "") else it }
+        }
         if (threadId != null && threadId.isBlank()) return false
         if (_state.value.suspendedVmId != null) return false
         val nowElapsed = SystemClock.elapsedRealtime()
@@ -898,6 +1042,24 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 includePreRoll = false,
                 muteUntilElapsedMs = SystemClock.elapsedRealtime() + WAKE_CHIME_MUTE_MS,
             )
+            // Replay audio captured while checking for a local command so Muse hears the question.
+            if (wakeGeneration != null) {
+                val replay = synchronized(localCommandLock) { pendingReplayFrames }
+                if (replay != null) {
+                    val stamp = SystemClock.elapsedRealtime() + WAKE_CHIME_MUTE_MS
+                    var replayed = 0
+                    for (frame in replay) {
+                        if (frame.size < 2 || frame.size > 1920) continue
+                        try {
+                            preRollBuffer.pushFrame(frame, stamp, 1.0)
+                            replayed += frame.size
+                        } catch (_: Exception) {
+                            break
+                        }
+                    }
+                    Log.i("EchoMuse", "Replayed ${replayed} bytes captured during local command check")
+                }
+            }
             wakeCalls.reset()
             activeCallGen = callGen
             activeCallOwnerKey = pairing.pairingId
