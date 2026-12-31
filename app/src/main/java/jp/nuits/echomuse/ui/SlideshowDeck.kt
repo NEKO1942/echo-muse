@@ -15,26 +15,60 @@ internal class SlideshowDeck(private val random: Random = Random.Default) {
     private var order: MutableList<File> = mutableListOf()
     private var index = 0
     private var lastShown: File? = null
+    private val history = ArrayList<File>()
+    private var historyIndex = -1
 
     val size: Int get() = order.size
 
-    /** Re-scan [dir] and start a fresh shuffled cycle. */
+    /** Re-scan [dir] and start a fresh shuffled cycle, clearing the swipe history. */
     fun reload(dir: File?) {
         order = listImages(dir).toMutableList()
         shuffleCycle(avoidFirst = lastShown)
         index = 0
+        history.clear()
+        historyIndex = -1
     }
 
-    /** Next photo in the shuffled cycle, or null when there are no photos. */
+    /** Photo currently shown (the history cursor), or null before the first photo. */
+    fun current(): File? = history.getOrNull(historyIndex)
+
+    /**
+     * Next photo. If the user went back with [previous], walks forward through the history first;
+     * otherwise draws the next photo of the shuffled cycle (never the same photo twice in a row)
+     * and appends it to the history (keeping at most [MAX_HISTORY] entries).
+     */
     fun next(): File? {
+        if (historyIndex >= 0 && historyIndex < history.lastIndex) {
+            historyIndex++
+            val file = history[historyIndex]
+            lastShown = file
+            return file
+        }
+        val file = drawNext() ?: return null
+        history.add(file)
+        while (history.size > MAX_HISTORY) history.removeAt(0)
+            historyIndex = history.lastIndex
+        historyIndex = history.lastIndex
+        lastShown = file
+        return file
+    }
+
+    /** Previous photo in the history, or null when already at the oldest remembered photo. */
+    fun previous(): File? {
+        if (historyIndex <= 0) return null
+        historyIndex--
+        val file = history[historyIndex]
+        lastShown = file
+        return file
+    }
+
+    private fun drawNext(): File? {
         if (order.isEmpty()) return null
         if (index >= order.size) {
             shuffleCycle(avoidFirst = lastShown)
             index = 0
         }
-        val file = order[index++]
-        lastShown = file
-        return file
+        return order[index++]
     }
 
     private fun shuffleCycle(avoidFirst: File?) {
@@ -49,6 +83,7 @@ internal class SlideshowDeck(private val random: Random = Random.Default) {
     }
 
     companion object {
+        const val MAX_HISTORY = 50
         private val EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
         const val TARGET_WIDTH = 960
         const val TARGET_HEIGHT = 480

@@ -82,31 +82,71 @@ internal object VideoWallpaperTiming {
  * Each cycle plays every video once; the same video is never played twice in a row
  * across cycle boundaries when more than one video exists.
  */
+internal const val VIDEO_WALLPAPER_MAX_HISTORY = 50
+
 internal class VideoWallpaperDeck(private val random: Random = Random.Default) {
     private var order: MutableList<String> = mutableListOf()
     private var index = 0
     private var lastShown: String? = null
+    private val history = ArrayList<String>()
+    private var historyIndex = -1
 
     val size: Int get() = order.size
 
-    /** Replace the video list. Keeps the current cycle if the set of URLs is unchanged. */
+    /**
+     * Replace the video list. Keeps the current cycle and swipe history if the set of URLs is unchanged;
+     * otherwise starts a fresh shuffled cycle and clears the history.
+     */
     fun setVideos(urls: List<String>) {
         val distinct = urls.distinct()
         if (distinct.toSet() == order.toSet() && order.isNotEmpty()) return
         order = distinct.toMutableList()
         shuffleCycle(avoidFirst = lastShown)
         index = 0
+        history.clear()
+        historyIndex = -1
     }
 
+    /** Video currently shown (the history cursor), or null before the first video. */
+    fun current(): String? = history.getOrNull(historyIndex)
+
+    /**
+     * Next video. If the user went back with [previous], walks forward through the history first;
+     * otherwise draws the next video of the shuffled cycle (never the same video twice in a row)
+     * and appends it to the history (keeping at most [VIDEO_WALLPAPER_MAX_HISTORY] entries).
+     */
     fun next(): String? {
+        if (historyIndex >= 0 && historyIndex < history.lastIndex) {
+            historyIndex++
+            val url = history[historyIndex]
+            lastShown = url
+            return url
+        }
+        val url = drawNext() ?: return null
+        history.add(url)
+        while (history.size > VIDEO_WALLPAPER_MAX_HISTORY) history.removeAt(0)
+            historyIndex = history.lastIndex
+        historyIndex = history.lastIndex
+        lastShown = url
+        return url
+    }
+
+    /** Previous video in the history, or null when already at the oldest remembered video. */
+    fun previous(): String? {
+        if (historyIndex <= 0) return null
+        historyIndex--
+        val url = history[historyIndex]
+        lastShown = url
+        return url
+    }
+
+    private fun drawNext(): String? {
         if (order.isEmpty()) return null
         if (index >= order.size) {
             shuffleCycle(avoidFirst = lastShown)
             index = 0
         }
-        val url = order[index++]
-        lastShown = url
-        return url
+        return order[index++]
     }
 
     private fun shuffleCycle(avoidFirst: String?) {

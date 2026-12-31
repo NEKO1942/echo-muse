@@ -386,6 +386,9 @@ class MainActivity : Activity() {
         private const val WALLPAPER_TAG = "EchoMuseWallpaper"
         private const val WALLPAPER_RETRY_MS = 5_000L
         private const val WALLPAPER_ERROR_RETRY_MS = 2_000L
+        private const val SLIDESHOW_TAG = "EchoMuseSlideshow"
+        private const val SWIPE_MIN_DISTANCE_PX = 80f
+        private const val SWIPE_DEBOUNCE_MS = 300L
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -842,7 +845,12 @@ class MainActivity : Activity() {
 
     // Full-screen photo slideshow overlay inside standbyContainer, so call / setup / settings stay on top.
     private fun buildSlideshowLayout(): FrameLayout {
-        slideshowContainer = FrameLayout(this).apply {
+        slideshowContainer = object : FrameLayout(this) {
+            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                trackSlideshowSwipe(ev)
+                return super.dispatchTouchEvent(ev)
+            }
+        }.apply {
             visibility = View.GONE
             setBackgroundColor(Color.BLACK)
             isClickable = true
@@ -1033,10 +1041,14 @@ class MainActivity : Activity() {
     }
 
     private fun playNextWallpaperVideo() {
+        playWallpaperVideo(backwards = false)
+    }
+
+    private fun playWallpaperVideo(backwards: Boolean) {
         if (!wallpaperWanted()) return
         val texture = slideshowVideoView.surfaceTexture ?: return
-        val url = videoWallpaperDeck.next() ?: run {
-            scheduleWallpaperRetry(WALLPAPER_RETRY_MS)
+        val url = (if (backwards) videoWallpaperDeck.previous() else videoWallpaperDeck.next()) ?: run {
+            if (!backwards) scheduleWallpaperRetry(WALLPAPER_RETRY_MS)
             return
         }
         releaseClip()
@@ -1059,7 +1071,7 @@ class MainActivity : Activity() {
                 mp.isLooping = VideoWallpaperTiming.shouldLoop(duration)
                 applyAspectFillMatrix(slideshowVideoView, mp.videoWidth, mp.videoHeight)
                 mp.start()
-                Log.i(WALLPAPER_TAG, "playing wallpaper video duration=" + duration + "ms")
+                Log.i(WALLPAPER_TAG, "playing wallpaper video duration=" + duration + "ms" + if (backwards) " (previous)" else "")
                 VideoWallpaperTiming.advanceAfterMs(duration)?.let { after ->
                     wallpaperAdvanceJob?.cancel()
                     wallpaperAdvanceJob = uiScope.launch {
@@ -1111,6 +1123,79 @@ class MainActivity : Activity() {
         releaseWallpaperPlayer()
     }
 
+    private var swipeDownX = 0f
+    private var swipeDownY = 0f
+    private var swipeTracking = false
+    private var lastSwipeAtMs = 0L
+
+    /**
+     * Observes touches dispatched through the slideshow overlay (children still receive them normally,
+     * so the exit / video buttons and Spotify controls keep working) and detects horizontal swipes:
+     * left = next, right = previous.
+     */
+    private fun trackSlideshowSwipe(ev: MotionEvent) {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                swipeDownX = ev.x
+                swipeDownY = ev.y
+                swipeTracking = slideshowMode && slideshowContainer.visibility == View.VISIBLE
+            }
+            MotionEvent.ACTION_UP -> {
+                if (!swipeTracking) return
+                swipeTracking = false
+                val dx = ev.x - swipeDownX
+                val dy = ev.y - swipeDownY
+                if (kotlin.math.abs(dx) >= SWIPE_MIN_DISTANCE_PX && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f) {
+                    onSlideshowSwipe(next = dx < 0)
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> swipeTracking = false
+        }
+    }
+
+    private fun onSlideshowSwipe(next: Boolean) {
+        if (!slideshowMode || !resumed || slideshowContainer.visibility != View.VISIBLE) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastSwipeAtMs < SWIPE_DEBOUNCE_MS) return
+        lastSwipeAtMs = now
+        if (slideshowVideoMode) {
+            if (!wallpaperWanted()) return
+            if (videoWallpaperDeck.size == 0) return
+            if (!next && videoWallpaperDeck.previous() == null) {
+                Log.i(WALLPAPER_TAG, "swipe right: already at the oldest video")
+                return
+            }
+            if (!next) {
+                // previous() moved the cursor back; step forward once so playWallpaperVideo(previous) lands on it.
+                videoWallpaperDeck.next()
+            }
+            wallpaperRetryJob?.cancel()
+            wallpaperRetryJob = null
+            Log.i(WALLPAPER_TAG, if (next) "swipe left: next video" else "swipe right: previous video")
+            playWallpaperVideo(backwards = !next)
+        } else {
+            if (!next && slideshowDeck.previous() == null) {
+                Log.i(SLIDESHOW_TAG, "swipe right: already at the oldest photo")
+                return
+            }
+            if (!next) slideshowDeck.next()
+            Log.i(SLIDESHOW_TAG, if (next) "swipe left: next photo" else "swipe right: previous photo")
+            // Invalidate in-flight decodes, then restart the 15 s auto-advance timer from now.
+            slideshowGeneration++
+            val generation = slideshowGeneration
+            stopSlideshowTimer()
+            loadSlideshowPhoto(generation, animate = slideshowHasPhoto, reload = false, backwards = !next)
+            slideshowJob = uiScope.launch {
+                while (isActive) {
+                    delay(SLIDESHOW_INTERVAL_MS)
+                    if (slideshowMode && resumed && !slideshowVideoMode) {
+                        loadSlideshowPhoto(generation, animate = slideshowHasPhoto, reload = false)
+                    }
+                }
+            }
+        }
+    }
+
     private fun attachSpotifyCard(inSlideshow: Boolean) {
         if (!::spotifyCard.isInitialized || !::standbyClockContainer.isInitialized || !::slideshowContainer.isInitialized) return
         val target: FrameLayout = if (inSlideshow) slideshowContainer else standbyClockContainer
@@ -1141,16 +1226,26 @@ class MainActivity : Activity() {
         slideshowJob = null
     }
 
-    private fun loadSlideshowPhoto(generation: Int, animate: Boolean, reload: Boolean) {
+    private fun loadSlideshowPhoto(generation: Int, animate: Boolean, reload: Boolean, backwards: Boolean = false) {
         val dir = getExternalFilesDir("slideshow")
         slideshowExecutor.execute {
             if (reload) slideshowDeck.reload(dir)
             var bitmap: Bitmap? = null
+            var shown: File? = null
             // Skip undecodable files instead of stalling the slideshow.
             repeat(slideshowDeck.size.coerceAtLeast(1)) {
                 if (bitmap != null) return@repeat
-                val file = slideshowDeck.next() ?: return@repeat
+                val file = (if (backwards) slideshowDeck.previous() else slideshowDeck.next()) ?: return@repeat
                 bitmap = SlideshowDeck.decode(file)
+                if (bitmap != null) shown = file
+            }
+            if (backwards && bitmap == null) {
+                // Nothing older could be decoded: stay on the current photo.
+                val current = slideshowDeck.current()
+                if (current != null) {
+                    bitmap = SlideshowDeck.decode(current)
+                    shown = current
+                }
             }
             val decoded = bitmap
             runOnUiThread {
@@ -1160,6 +1255,7 @@ class MainActivity : Activity() {
                     return@runOnUiThread
                 }
                 showSlideshowBitmap(decoded, animate)
+                Log.i(SLIDESHOW_TAG, "showing photo " + (shown?.name ?: "?") + if (backwards) " (previous)" else "")
             }
         }
     }

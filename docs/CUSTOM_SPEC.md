@@ -211,6 +211,12 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
     ```
   - 初回配置: `C:\Users\syout\Downloads\AmazonPhotos` の 41 枚（すべて `.jpg`）を配置済み。
 
+- **スワイプ操作（送り・戻し）**:
+  - 写真スライドショー中に画面を**左へスワイプ**すると次の写真へ、**右へスワイプ**すると1つ前の写真へ、クロスフェードで切り替える。スワイプ後は15秒の自動切り替えタイマーをやり直す。
+  - 横方向の移動量が 80px 以上、かつ縦方向の移動量の 1.2 倍を超える場合にスワイプと判定する。`slideshowContainer` の `dispatchTouchEvent()` で監視するだけなので、終了・動画アイコンや Spotify カードのボタンのタップはそのまま効く。
+  - `SlideshowDeck` は表示履歴（最大 50 件）と現在位置を保持する。戻ったあとに次へ進むと履歴を順にたどり、履歴の末尾では新しいシャッフル順の写真を追加する。最初の写真で右スワイプしても何も起きない。`reload()` で履歴はクリアされる。
+  - 連続スワイプは 300ms のデバウンスと世代番号（`slideshowGeneration`）で制御し、古いデコード結果が後から表示されないようにしている。動作はログタグ `EchoMuseSlideshow` で確認できる。
+
 ### 4.5 動画壁紙スライドショーモード
 - **目的**: スライドショーモード中に、`neko` サーバー上の MP4 動画をランダムに背景として再生する。時計・日付・Spotify 再生中カードはそのまま動画の上に表示される。
 - **関連ファイル**:
@@ -244,6 +250,12 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
     curl.exe -s -D - -o NUL -H "Range: bytes=0-1023" http://192.168.1.5:18890/videos/kokonae.mp4
     ```
 
+- **スワイプ操作（送り・戻し）**:
+  - 動画壁紙スライドショー中に画面を**左へスワイプ**すると次の動画へ、**右へスワイプ**すると1つ前の動画へ切り替える。切り替え時は現在の `MediaPlayer` を解放し、自動切り替えタイマーも新しい動画の準備完了時に設定し直される。
+  - 判定条件とタッチ処理は写真スライドショーと共通（左／右スワイプ、80px 以上、横移動が縦移動の 1.2 倍超）。
+  - `VideoWallpaperDeck` も表示履歴（最大 50 件）と現在位置を保持する。戻ったあとに自動送りや左スワイプで次へ進むと、履歴を順にたどって同じ動画を再表示する。最初の動画で右スワイプしても何も起きない。動画一覧が変わったとき（`setVideos()`）に履歴はクリアされる。
+  - 動作はログタグ `EchoMuseWallpaper`（`swipe left: next video` / `swipe right: previous video`）で確認できる。
+
 ---
 
 ## 5. カスタムコミット履歴（`9ec27fd..HEAD`）
@@ -265,14 +277,15 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
 | `7698552` | `feat: show Spotify Now Playing card in slideshow mode` |
 | `f814656` | `chore: tune Spotify polling interval to 3s active / 5s idle` |
 | `529c554` | `feat: allow entering slideshow mode from the Muse suspended screen` |
-| （本コミット） | `機能追加: neko配信によるMP4動画壁紙スライドショーモードを実装` |
+| `7409ab8` | `機能追加: neko配信によるMP4動画壁紙スライドショーモードを実装` |
+| （本コミット） | `機能追加: 写真・動画スライドショーに左右スワイプでの送り・戻し操作を追加` |
 
 ---
 
 ## 6. 今後の作業・注意点
 
 - **GitHub への push**: 上記コミット群はまだローカル `main` にのみ存在。公開／同期する場合は `git push origin main` を実行する。
-- **ユニットテスト**: 新機能追加時は必ず `.\gradlew.bat :app:testDebugUnitTest` で全件通過を確認してからインストールすること（動画壁紙スライドショー追加時点で 81 件すべて通過）。
+- **ユニットテスト**: 新機能追加時は必ず `.\gradlew.bat :app:testDebugUnitTest` で全件通過を確認してからインストールすること（スワイプ操作追加時点で 89 件すべて通過）。
 - **`neko` の再起動対策**: まだの場合は `ssh NEKO` で `sudo loginctl enable-linger neko` を実行しておくと、サーバー再起動後も `irodori-tts.service` が自動起動する。
 
 

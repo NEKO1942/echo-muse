@@ -98,4 +98,72 @@ class SlideshowDeckTest {
         // Tall image: width is the limiting dimension.
         assertEquals(1, SlideshowDeck.sampleSize(1000, 4000))
     }
+
+    @Test fun previousWalksBackThroughHistoryAndNextReplaysIt() {
+        val dir = tmp.newFolder("history")
+        (1..6).forEach { touch(dir, "h$it.jpg") }
+        val deck = SlideshowDeck(Random(11))
+        deck.reload(dir)
+        assertNull(deck.previous())
+        val first = deck.next()!!
+        assertEquals(first, deck.current())
+        val second = deck.next()!!
+        assertEquals(first, deck.previous())
+        assertEquals(first, deck.current())
+        assertEquals(second, deck.next())
+        assertEquals(second, deck.current())
+        val third = deck.next()!!
+        assertEquals(second, deck.previous())
+        assertEquals(first, deck.previous())
+        assertNull(deck.previous())
+        assertEquals(first, deck.current())
+        assertEquals(second, deck.next())
+        assertEquals(third, deck.next())
+    }
+
+    @Test fun previousAtBeginningReturnsNull() {
+        val deck = SlideshowDeck(Random(2))
+        assertNull(deck.previous())
+        assertNull(deck.current())
+        val dir = tmp.newFolder("begin")
+        touch(dir, "a.jpg")
+        touch(dir, "b.jpg")
+        deck.reload(dir)
+        deck.next()
+        assertNull(deck.previous())
+        deck.reload(tmp.newFolder("begin-empty"))
+        assertNull(deck.previous())
+    }
+
+    @Test fun reloadClearsHistory() {
+        val dir = tmp.newFolder("reset")
+        (1..4).forEach { touch(dir, "r$it.jpg") }
+        val deck = SlideshowDeck(Random(4))
+        deck.reload(dir)
+        deck.next()
+        deck.next()
+        deck.previous()
+        deck.reload(dir)
+        assertNull(deck.current())
+        assertNull(deck.previous())
+        val fresh = deck.next()!!
+        assertNull(deck.previous())
+        assertEquals(fresh, deck.current())
+    }
+
+    @Test fun historyIsCappedAndNeverRepeatsBackToBackWhileNavigating() {
+        val dir = tmp.newFolder("cap")
+        (1..5).forEach { touch(dir, "c$it.jpg") }
+        val deck = SlideshowDeck(Random(8))
+        deck.reload(dir)
+        var prev = deck.next()!!
+        repeat(120) {
+            val cur = deck.next()!!
+            assertTrue(cur != prev)
+            prev = cur
+        }
+        var steps = 0
+        while (deck.previous() != null) steps++
+        assertEquals(SlideshowDeck.MAX_HISTORY - 1, steps)
+    }
 }
