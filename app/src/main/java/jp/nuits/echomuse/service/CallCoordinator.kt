@@ -15,6 +15,13 @@ internal class CallCoordinator(
     private val onSpeakDone: (String?, String) -> Unit = { _, _ -> },
     private val onSpeakFlush: () -> Unit = {},
 ) {
+    constructor(
+        _state: MutableStateFlow<EchoMuseUiState>,
+        active: () -> Boolean,
+        silenceTimer: CallSilenceTimer,
+        playReady: () -> Unit,
+    ) : this(_state, active, silenceTimer, { _, _ -> }, { _, _ -> }, {}, playReady)
+
     private val transcript = CallTranscript()
 
     private inline fun updateCall(change: (EchoMuseUiState) -> EchoMuseUiState) {
@@ -109,4 +116,5 @@ internal fun sanitizeDisplayText(raw: String): String =
             if (ch == '\n' || ch == '\t' || ch.code >= 0x20) append(ch)
         }
     }
+
 
