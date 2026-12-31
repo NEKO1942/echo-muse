@@ -238,3 +238,4 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
 - **`neko` の再起動対策**: まだの場合は `ssh NEKO` で `sudo loginctl enable-linger neko` を実行しておくと、サーバー再起動後も `irodori-tts.service` が自動起動する。
 
 
+

@@ -580,6 +580,7 @@ class MainActivity : Activity() {
         callContainer = buildCallLayout()
         setupContainer = buildSetupLayout()
         suspendedPanel = buildSuspendedLayout()
+        slideshowContainer = buildSlideshowLayout()
         settingsList = buildSettingsList()
         tuning = WakeTuning()
         settingsOverlay = FrameLayout(this).apply {
@@ -596,9 +597,10 @@ class MainActivity : Activity() {
         }
 
         rootFrame.addView(standbyContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        rootFrame.addView(suspendedPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        rootFrame.addView(slideshowContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(callContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(setupContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        rootFrame.addView(suspendedPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(settingsOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(perimeterView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(dimScrimView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -661,6 +663,9 @@ class MainActivity : Activity() {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             maxLines = 1
         }, 36, 24, 240, 54)
+        place(roundButton(R.drawable.ic_slideshow, getString(R.string.cd_slideshow_mode)) {
+            setSlideshowMode(true)
+        }, 798, 24, 54, 54)
         place(roundButton(R.drawable.ic_gear, getString(R.string.cd_settings)) {
             renderSettings(EchoMuseRuntime.state.value)
             settingsOverlay.visibility = View.VISIBLE
@@ -813,7 +818,6 @@ class MainActivity : Activity() {
         panel.place(talk, 40, 372, 438, 74)
         walk = StandbyMotion(panel, lake, shade, portrait, clock, talk,
             listOf(gear, standbySlideshowBtn, standbyNightBtn, brand))
-        addView(buildSlideshowLayout(), MATCH_PARENT, MATCH_PARENT)
     }
 
     // Full-screen photo slideshow overlay inside standbyContainer, so call / setup / settings stay on top.
@@ -1601,8 +1605,10 @@ class MainActivity : Activity() {
         perimeterView.setCountdown(if (sig == PerimeterFrameView.SignalMode.LISTENING) st.hangupSeconds else 0)
 
         val showSuspended = stage == ScreenStage.STANDBY && st.suspendedVmId != null
+        val showSlideshow = stage == ScreenStage.STANDBY && slideshowMode
         suspendedPanel.visibility = if (showSuspended) View.VISIBLE else View.GONE
         standbyContainer.visibility = if (stage == ScreenStage.STANDBY && !showSuspended) View.VISIBLE else View.GONE
+        slideshowContainer.visibility = if (showSlideshow) View.VISIBLE else View.GONE
         callContainer.visibility = if (stage == ScreenStage.CALL) View.VISIBLE else View.GONE
         setupContainer.visibility = if (stage == ScreenStage.SETUP) View.VISIBLE else View.GONE
 
@@ -1616,7 +1622,7 @@ class MainActivity : Activity() {
         ensureStillBitmapLoaded(customStill ?: st.avatarAssets)
 
         when (stage) {
-            ScreenStage.STANDBY -> if (!showSuspended) renderStandby(st) else releaseClip()
+            ScreenStage.STANDBY -> if (!showSuspended) renderStandby(st) else { releaseClip(); if (slideshowMode) renderSpotifyCard(st) }
             ScreenStage.CALL -> renderCall(st)
             ScreenStage.SETUP -> renderSetup(st)
         }
@@ -2131,5 +2137,6 @@ class MainActivity : Activity() {
 
 internal fun parseCallLimitMinutes(text: String): Int? =
     text.toIntOrNull()?.takeIf { it in 1..60 }
+
 
 
