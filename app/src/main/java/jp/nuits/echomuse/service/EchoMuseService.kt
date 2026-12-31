@@ -1306,13 +1306,28 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         Log.i(TAG, "Silence countdown: $seconds")
                     }
                 }
+                var autoContinuedCount = 0
+                var continueAfterTurn = false
+                var followUpReply = ""
+                var continuationThreadId = destination
+                var originalVmId: String? = null
+
+                fun resetFollowUpTimer() {
+                    if (followUpReply.isNotBlank()) silenceTimer.reply(followUpReply) else silenceTimer.speech()
+                }
+
                 val events = CallCoordinator(
                     _state = _state,
                     active = { isCallGenActive(callGen) },
                     silenceTimer = silenceTimer,
                     playReady = {
-                        preRollBuffer.muteUntil(SystemClock.elapsedRealtime() + READY_CHIME_MUTE_MS)
-                        EarconPlayer.playReadyChime()
+                        if (autoContinuedCount > 0) {
+                            // Silent handoff: start the full reply window once the next turn is ready.
+                            resetFollowUpTimer()
+                        } else {
+                            preRollBuffer.muteUntil(SystemClock.elapsedRealtime() + READY_CHIME_MUTE_MS)
+                            EarconPlayer.playReadyChime()
+                        }
                     },
                     onSpeakDelta = { id, text -> sbv2TtsPlayer.onTranscriptDelta(id, text) },
                     onSpeakDone = { id, text -> sbv2TtsPlayer.onTranscriptDone(id, text) },
@@ -1342,6 +1357,13 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     if (threadId == null && destination != null) {
                         check(chats?.vmId == session.vmId) { "Call aborted because chat destination Muse changed" }
                     }
+                    if (originalVmId == null) originalVmId = session.vmId
+                    else check(originalVmId == session.vmId) {
+                        "Call aborted because connection target changed"
+                    }
+                    val turnTimeoutSec = if (autoContinuedCount == 0) timeoutSec else
+                        timeoutSec - (SystemClock.elapsedRealtime() - callStartMs) / 1000.0
+                    if (turnTimeoutSec <= 0.0 && autoContinuedCount > 0) return
                     var voiceCall: RealtimeVoiceCall? = null
                     val call: RealtimeCall = if (useVideoCall) {
                         RealtimeVideoCall(
@@ -1360,12 +1382,12 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         RealtimeVoiceCall(
                             session = session,
                             deviceId = pairing.nodeId,
-                            threadId = destination,
+                            threadId = continuationThreadId,
                             screen = true,
                             halfDuplex = true,
                             holdMicDuringReplyTurn = true,
                             silenceTimer = silenceTimer,
-                            overallTimeoutSec = timeoutSec,
+                            overallTimeoutSec = turnTimeoutSec,
                             overallGraceSec = CALL_OVERALL_GRACE_SEC,
                             onRemoteCleanupFailed = cleanupFailure(session),
                             onEvent = { ev ->
@@ -1394,14 +1416,36 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     CallDiagnostics.record("call", reason)
                     Log.i(TAG, "Call ended: reason=${reason} ttsBusy=${sbv2TtsPlayer.isBusy()}")
                     // The SDK only drains Muse's original audio. Let Seia's reply finish if Muse closed the stream.
+                    var drainedTts = false
                     if (shouldDrainTtsOnCallEnd(reason) && isCallGenActive(callGen) && sbv2TtsPlayer.isBusy()) {
                         Log.i(TAG, "Waiting for Seia TTS before closing call: reason=" + reason)
-                        withTimeoutOrNull((CALL_OVERALL_GRACE_SEC * 1000).toLong()) {
+                        if (!useVideoCall && shouldAutoContinueAfterTtsDrain(
+                                reason, true, isCallGenActive(callGen), autoContinuedCount,
+                            )
+                        ) {
+                            // Prepare the next transport while Seia finishes speaking.
+                            links.ensurePrewarmedVoiceLink(allowActiveCall = true)
+                        }
+                        val drained = withTimeoutOrNull((CALL_OVERALL_GRACE_SEC * 1000).toLong()) {
                             while (isCallGenActive(callGen) && sbv2TtsPlayer.isBusy()) {
                                 events.syncReplyState()
                                 delay(100L)
                             }
-                        }
+                            true
+                        } == true
+                        drainedTts = drained && isCallGenActive(callGen) && !sbv2TtsPlayer.isBusy()
+                    }
+                    currentCoroutineContext().ensureActive()
+                    val remainingMs = (timeoutSec * 1000).toLong() - (SystemClock.elapsedRealtime() - callStartMs)
+                    continueAfterTurn = !useVideoCall && remainingMs > 1_000L && shouldAutoContinueAfterTtsDrain(
+                        reason = reason,
+                        drainedTts = drainedTts,
+                        callStillActive = isCallGenActive(callGen),
+                        autoContinuedCount = autoContinuedCount,
+                    )
+                    if (continueAfterTurn) {
+                        continuationThreadId = continuationThreadId ?: voiceCall?.threadId
+                        followUpReply = replyMonitor.lastReplyText()
                     }
                 }
 
@@ -1433,6 +1477,57 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     voiceLinkStop = fresh.second
                     Log.i(TAG, "startVoiceCall: fresh Noise transport ready in ${SystemClock.elapsedRealtime() - callStartMs}ms (video=$useVideoCall)")
                     runOnSession(fresh.first)
+                }
+
+                while (continueAfterTurn && isCallGenActive(callGen)) {
+                    currentCoroutineContext().ensureActive()
+                    continueAfterTurn = false
+                    Log.i(TAG, "Auto-continuing voice call after TTS drain (turn=${autoContinuedCount + 1})")
+
+                    // Clear the finished call so a manual hangup during reconnection cancels this job immediately.
+                    synchronized(callLock) {
+                        if (isCallGenActive(callGen)) currentCall = null
+                    }
+                    if (!isCallGenActive(callGen)) break
+                    voiceLinkStop?.complete(Unit)
+                    voiceLinkStop = null
+
+                    replyMonitor.resetForFollowUp()
+                    autoContinuedCount++
+                    admissionSent = false
+                    resetFollowUpTimer()
+                    _state.update { s ->
+                        if (isCallGenActive(callGen) && s.callPhase != CallPhase.IDLE) {
+                            s.copy(callPhase = CallPhase.LISTENING, hangupSeconds = 0, micRms = 0)
+                        } else s
+                    }
+
+                    val nextPrewarmed = links.takePrewarmedVoiceLink(ownerKey, connectedVmId())
+                    if (nextPrewarmed != null) {
+                        voiceLinkStop = nextPrewarmed.stopSignal
+                        try {
+                            runOnSession(nextPrewarmed.session)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (admissionSent || !isCallGenActive(callGen)) throw e
+                            Log.w(TAG, "Follow-up prewarmed transport failed before admission, reopening")
+                            synchronized(callLock) {
+                                if (isCallGenActive(callGen)) currentCall = null
+                            }
+                            voiceLinkStop?.complete(Unit)
+                            voiceLinkStop = null
+                            links.cachedVmTarget = null
+                            val fresh = openFreshVoiceSession(allowCache = false) ?: break
+                            voiceLinkStop = fresh.second
+                            runOnSession(fresh.first)
+                        }
+                    } else {
+                        val fresh = openFreshVoiceSession(allowCache = true) ?: break
+                        voiceLinkStop = fresh.second
+                        if (!isCallGenActive(callGen)) break
+                        runOnSession(fresh.first)
+                    }
                 }
             } catch (_: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()

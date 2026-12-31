@@ -93,6 +93,20 @@ internal class CallReplyMonitor(
     }
 
     @Synchronized
+    fun lastReplyText(): String = lastReply
+
+    /** Drop state left open when the server ended the previous turn. */
+    @Synchronized
+    fun resetForFollowUp() {
+        working = false
+        streaming = false
+        streamId = null
+        pendingReset = false
+        lastReply = ""
+        completedResponses.clear()
+    }
+
+    @Synchronized
     fun snapshot(): Snapshot {
         val s = Snapshot(working, streaming, ttsBusy(), ttsPlaying(), managed || ttsBusy())
         if (s.busy) pendingReset = true
