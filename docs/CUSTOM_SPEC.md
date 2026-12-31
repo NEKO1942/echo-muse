@@ -98,7 +98,7 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
 
 ## 4. カスタム実装仕様
 
-本家 `9ec27fd`（SDK v0.5.0）をベースに、以下の4機能を追加しています。
+本家 `9ec27fd`（SDK v0.5.0）をベースに、以下の5機能を追加しています。
 
 ### 4.1 ローカル TTS 音声合成（Irodori-TTS on `neko`）
 - **目的**: Echo Muse の返答音声を Muse 標準音声から `neko` 上の Irodori-TTS（百合園セイア声）に差し替える。
@@ -211,6 +211,39 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
     ```
   - 初回配置: `C:\Users\syout\Downloads\AmazonPhotos` の 41 枚（すべて `.jpg`）を配置済み。
 
+### 4.5 動画壁紙スライドショーモード
+- **目的**: スライドショーモード中に、`neko` サーバー上の MP4 動画をランダムに背景として再生する。時計・日付・Spotify 再生中カードはそのまま動画の上に表示される。
+- **関連ファイル**:
+  - `app/src/main/java/jp/nuits/echomuse/ui/VideoWallpaperDeck.kt`（`/api/videos` の JSON 解析 `parseVideoListJson()`、連続重複なしシャッフル `VideoWallpaperDeck`、再生時間に応じた切り替え判定 `VideoWallpaperTiming`）
+  - `app/src/test/java/jp/nuits/echomuse/ui/VideoWallpaperDeckTest.kt`
+  - `app/src/main/java/jp/nuits/echomuse/ui/MainActivity.kt`（`slideshowVideoView` / `slideshowVideoBtn` / `setSlideshowVideoMode()` / `playNextWallpaperVideo()` / `releaseWallpaperVideo()`）
+  - `app/src/main/res/drawable/ic_video_wallpaper.xml`（フィルム風の動画アイコン）
+- **切り替え方法**:
+  - スライドショーモード中、右上の終了アイコン（`882,24,54,54`）の**すぐ左**（`814,24,54,54`）に動画アイコンを表示。タップで写真スライドショー ⇔ 動画壁紙スライドショーを切り替える。
+  - 動画モード中はアイコンを alpha 0.85 ＋明るい枠線で強調し、写真モード中は alpha 0.45。再度タップすると写真スライドショーに戻る。
+  - 動画／写真の選択はメモリ上のみ保持（アプリ再起動で写真スライドショーから開始）。スライドショーを抜けて入り直した場合は直前の選択を維持する。
+- **表示・再生仕様**:
+  - `slideshowContainer` 内で、写真用 `ImageView` 2枚の上、暗転グラデーション・時計・日付・Spotify カード・右上ボタンの**下**に `TextureView`（`slideshowVideoView`）を重ねる。動画モード中は写真用 `ImageView` を非表示にし、写真切り替えタイマーを停止する。
+  - 動画モードに入るたびに `GET http://192.168.1.5:18890/api/videos` をバックグラウンドで取得し、一覧をシャッフルして再生する。1周ごとに全動画を1回ずつ再生し、周回の境目でも同じ動画が連続しない。
+  - `MediaPlayer` で HTTP ストリーミング再生（音声はミュート `setVolume(0, 0)`）。`TextureView` に CENTER_CROP（aspect-fill）の変換を適用し、縦横比の異なる動画でも `960×480` を黒帯なしで埋める。
+  - 切り替えタイミング: 15秒以下の短い動画はループ再生して約20秒で次へ、15〜60秒の動画は最後まで再生して次へ、60秒を超える動画は約45秒で次へ（それより前に終われば終了時に次へ）。
+  - 再生エラー時は警告ログ（タグ `EchoMuseWallpaper`）を出し、2秒後に次の動画へ進む。一覧取得に失敗・0件の場合は5秒ごとに再取得する。
+  - **ハードウェアデコーダの競合回避**: 動画壁紙の開始前に必ずアバター動画（`releaseClip()`）を解放する。写真モードへ戻る・スライドショー終了・待機画面以外（通話・セットアップ）への遷移・`onPause()`・`onDestroy()` では `releaseWallpaperVideo()` で動画壁紙の `MediaPlayer` を解放する。`onResume()` や待機画面への復帰時に、スライドショー＋動画モードのままなら再生を再開する。
+- **動画の保存場所と配信サーバー（`neko`）**:
+  - SMB パス: `V:\Echo-Muse-assets\EchoShow5_Wallpapers` → `neko` 上の `/home/smbshare/Echo-Muse-assets/EchoShow5_Wallpapers`
+  - 初回確認時点: MP4 208 本、合計約 6.9 GB。すべて H.264 Main Profile / Level 3.1 / `960×480` / 30・50・60 fps / 音声なし / `+faststart`。長さは最短 3.4 秒・中央値 約120 秒・最長 190 秒（大半が 60 秒超）。
+  - 配信サーバー: `~/echo-muse-media/wallpaper_server.py`（Python 3 標準ライブラリのみの `ThreadingHTTPServer`）
+  - systemd ユーザーサービス: `~/.config/systemd/user/echo-muse-wallpapers.service`（`0.0.0.0:18890`、linger 有効なので再起動後も自動起動）
+  - `GET /api/videos`: リクエストごとにフォルダを再帰的に走査し、`{"videos": [{"name": "<ファイル名>", "url": "/videos/<URLエンコード済み相対パス>"}]}` を返す。
+  - `GET|HEAD /videos/<path>`: `Range: bytes=start-end` に対応（`206 Partial Content`、`Content-Range`、`Accept-Ranges: bytes`、`Content-Type: video/mp4`）。`os.path.realpath` でベースフォルダ外へのアクセスを拒否し、日本語ファイル名やスペースを含むファイル名も扱える。
+  - **動画の追加・削除**: Windows から `V:\Echo-Muse-assets\EchoShow5_Wallpapers` に `.mp4` を追加・削除するだけでよい。サーバーの再起動は不要で、Echo Show 5 側も動画モードに入り直すと最新の一覧を取得する。
+  - 確認コマンド:
+    ```powershell
+    ssh NEKO "systemctl --user status echo-muse-wallpapers.service --no-pager"
+    curl.exe -s http://192.168.1.5:18890/api/videos
+    curl.exe -s -D - -o NUL -H "Range: bytes=0-1023" http://192.168.1.5:18890/videos/kokonae.mp4
+    ```
+
 ---
 
 ## 5. カスタムコミット履歴（`9ec27fd..HEAD`）
@@ -228,13 +261,18 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
 | `f71b6ca` | `feat: show live elapsed and total track time on Spotify standby card` |
 | `884ea6a` | `feat: add Spotify playback controls (previous, play/pause, next) to standby card` |
 | `305d86f` | `docs: add custom environment, build, ADB install, and feature specification` |
+| `55bbeed` | `feat: add photo slideshow mode with clock and date display` |
+| `7698552` | `feat: show Spotify Now Playing card in slideshow mode` |
+| `f814656` | `chore: tune Spotify polling interval to 3s active / 5s idle` |
+| `529c554` | `feat: allow entering slideshow mode from the Muse suspended screen` |
+| （本コミット） | `機能追加: neko配信によるMP4動画壁紙スライドショーモードを実装` |
 
 ---
 
 ## 6. 今後の作業・注意点
 
 - **GitHub への push**: 上記コミット群はまだローカル `main` にのみ存在。公開／同期する場合は `git push origin main` を実行する。
-- **ユニットテスト**: 新機能追加時は必ず `.\gradlew.bat :app:testDebugUnitTest` で全件通過を確認してからインストールすること（スライドショー追加時点で 70 件すべて通過）。
+- **ユニットテスト**: 新機能追加時は必ず `.\gradlew.bat :app:testDebugUnitTest` で全件通過を確認してからインストールすること（動画壁紙スライドショー追加時点で 81 件すべて通過）。
 - **`neko` の再起動対策**: まだの場合は `ssh NEKO` で `sudo loginctl enable-linger neko` を実行しておくと、サーバー再起動後も `irodori-tts.service` が自動起動する。
 
 

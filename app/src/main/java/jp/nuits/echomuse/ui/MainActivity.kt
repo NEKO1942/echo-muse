@@ -32,6 +32,7 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -56,6 +57,8 @@ import jp.nuits.echomuse.service.ChatAction
 import jp.nuits.echomuse.service.ChatTargets
 import jp.nuits.muse.protocol.CommandFailure
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -303,6 +306,16 @@ class MainActivity : Activity() {
     private var slideshowJob: Job? = null
     private val slideshowDeck = SlideshowDeck()
     private val slideshowExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private lateinit var slideshowVideoView: TextureView
+    private lateinit var slideshowVideoBtn: TextView
+    private var slideshowVideoMode = false
+    private var wallpaperPlayer: MediaPlayer? = null
+    private var wallpaperSurface: Surface? = null
+    private var wallpaperGeneration = 0
+    private var wallpaperFetchInFlight = false
+    private var wallpaperAdvanceJob: Job? = null
+    private var wallpaperRetryJob: Job? = null
+    private val videoWallpaperDeck = VideoWallpaperDeck()
     private lateinit var standbyPrimaryCard: FrameLayout
     private lateinit var standbyAvatarImage: ImageView
     private lateinit var standbyAvatarVideo: TextureView
@@ -370,6 +383,9 @@ class MainActivity : Activity() {
         private const val REQ_PERMISSIONS = 2001
         private const val SLIDESHOW_INTERVAL_MS = 15_000L
         private const val SLIDESHOW_FADE_MS = 800L
+        private const val WALLPAPER_TAG = "EchoMuseWallpaper"
+        private const val WALLPAPER_RETRY_MS = 5_000L
+        private const val WALLPAPER_ERROR_RETRY_MS = 2_000L
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -420,7 +436,9 @@ class MainActivity : Activity() {
         super.onResume()
         resumed = true
         renderState(EchoMuseRuntime.state.value)
-        if (slideshowMode) startSlideshowTimer(loadFirst = !slideshowHasPhoto)
+        if (slideshowMode) {
+            if (slideshowVideoMode) syncWallpaperVideo() else startSlideshowTimer(loadFirst = !slideshowHasPhoto)
+        }
         applyImmersiveFullscreen()
         EchoMuseRuntime.refreshPermissions()
         val permissions = EchoMuseRuntime.commandPermissions
@@ -524,6 +542,7 @@ class MainActivity : Activity() {
         walk.stop()
         releaseClip()
         stopSlideshowTimer()
+        releaseWallpaperVideo()
     }
 
     override fun onDestroy() {
@@ -534,6 +553,7 @@ class MainActivity : Activity() {
         clockJob?.cancel()
         spotifyArtExecutor.shutdownNow()
         stopSlideshowTimer()
+        releaseWallpaperVideo()
         slideshowExecutor.shutdownNow()
         chatDialog?.dismiss()
         uiScope.cancel()
@@ -834,6 +854,28 @@ class MainActivity : Activity() {
         }
         slideshowContainer.addView(slideshowBgA, MATCH_PARENT, MATCH_PARENT)
         slideshowContainer.addView(slideshowBgB, MATCH_PARENT, MATCH_PARENT)
+        slideshowVideoView = TextureView(this).apply {
+            visibility = View.GONE
+            isOpaque = false
+            val view = this
+            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                    syncWallpaperVideo()
+                }
+
+                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                    wallpaperPlayer?.let { applyAspectFillMatrix(view, it.videoWidth, it.videoHeight) }
+                }
+
+                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                    releaseWallpaperVideo()
+                    return true
+                }
+
+                override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+            }
+        }
+        slideshowContainer.addView(slideshowVideoView, MATCH_PARENT, MATCH_PARENT)
         slideshowContainer.addView(View(this).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(0x00000000, 0x33000000, 0x99000000.toInt()))
@@ -854,6 +896,11 @@ class MainActivity : Activity() {
             setSlideshowMode(false)
         }.apply { alpha = 0.45f }
         slideshowContainer.place(exitBtn, 882, 24, 54, 54)
+        slideshowVideoBtn = roundButton(R.drawable.ic_video_wallpaper, getString(R.string.cd_video_slideshow_mode)) {
+            setSlideshowVideoMode(!slideshowVideoMode)
+        }
+        slideshowContainer.place(slideshowVideoBtn, 814, 24, 54, 54)
+        updateSlideshowVideoButton()
         return slideshowContainer
     }
 
@@ -868,16 +915,200 @@ class MainActivity : Activity() {
             updateClockText()
             renderSpotifyCard(EchoMuseRuntime.state.value)
             slideshowHasPhoto = false
-            startSlideshowTimer(loadFirst = true)
+            if (slideshowVideoMode) syncWallpaperVideo() else startSlideshowTimer(loadFirst = true)
         } else {
             slideshowGeneration++
             stopSlideshowTimer()
+            releaseWallpaperVideo()
             slideshowBgA.animate().cancel()
             slideshowBgB.animate().cancel()
             attachSpotifyCard(false)
             slideshowContainer.visibility = View.GONE
             renderState(EchoMuseRuntime.state.value)
         }
+    }
+
+    private fun wallpaperWanted(): Boolean =
+        slideshowMode && slideshowVideoMode && resumed && !isDestroyed &&
+            ::slideshowContainer.isInitialized && slideshowContainer.visibility == View.VISIBLE &&
+            EchoMuseRuntime.state.value.effectiveStage == ScreenStage.STANDBY
+
+    private fun setSlideshowVideoMode(enabled: Boolean) {
+        if (!::slideshowVideoView.isInitialized || slideshowVideoMode == enabled) return
+        slideshowVideoMode = enabled
+        updateSlideshowVideoButton()
+        if (enabled) {
+            slideshowGeneration++
+            stopSlideshowTimer()
+            slideshowBgA.animate().cancel()
+            slideshowBgB.animate().cancel()
+            slideshowBgA.visibility = View.GONE
+            slideshowBgB.visibility = View.GONE
+            slideshowVideoView.visibility = View.VISIBLE
+            // Re-scan the server list on each entry so SMB additions/removals are picked up.
+            videoWallpaperDeck.setVideos(emptyList())
+            syncWallpaperVideo()
+        } else {
+            releaseWallpaperVideo()
+            slideshowVideoView.visibility = View.GONE
+            slideshowBgA.visibility = View.VISIBLE
+            slideshowBgB.visibility = View.VISIBLE
+            if (slideshowMode) startSlideshowTimer(loadFirst = !slideshowHasPhoto)
+        }
+    }
+
+    private fun updateSlideshowVideoButton() {
+        if (!::slideshowVideoBtn.isInitialized) return
+        if (slideshowVideoMode) {
+            slideshowVideoBtn.alpha = 0.85f
+            slideshowVideoBtn.background = roundedBg(0x33FFFFFF, 27f, 0xCCFFFFFF.toInt(), 2)
+            slideshowVideoBtn.contentDescription = getString(R.string.cd_photo_slideshow_mode)
+        } else {
+            slideshowVideoBtn.alpha = 0.45f
+            slideshowVideoBtn.background = roundedBg(0x12FFFFFF, 27f, 0x2BFFFFFF, 1)
+            slideshowVideoBtn.contentDescription = getString(R.string.cd_video_slideshow_mode)
+        }
+    }
+
+    /** Start video wallpaper playback if it should be running and is not already running or loading. */
+    private fun syncWallpaperVideo() {
+        if (!slideshowVideoMode || !::slideshowVideoView.isInitialized) return
+        if (!wallpaperWanted()) return
+        if (wallpaperPlayer != null || wallpaperFetchInFlight || wallpaperRetryJob?.isActive == true) return
+        if (slideshowVideoView.surfaceTexture == null) return
+        releaseClip()
+        if (videoWallpaperDeck.size == 0) fetchWallpaperList() else playNextWallpaperVideo()
+    }
+
+    private fun fetchWallpaperList() {
+        if (wallpaperFetchInFlight) return
+        wallpaperFetchInFlight = true
+        val generation = wallpaperGeneration
+        slideshowExecutor.execute {
+            val urls = try {
+                val conn = URL("$VIDEO_WALLPAPER_BASE_URL/api/videos").openConnection() as HttpURLConnection
+                try {
+                    conn.connectTimeout = 5_000
+                    conn.readTimeout = 8_000
+                    conn.useCaches = false
+                    if (conn.responseCode == 200) {
+                        parseVideoListJson(VIDEO_WALLPAPER_BASE_URL, conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+                    } else {
+                        emptyList()
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                Log.w(WALLPAPER_TAG, "video list fetch failed: " + e.message)
+                emptyList()
+            }
+            runOnUiThread {
+                wallpaperFetchInFlight = false
+                if (generation != wallpaperGeneration || !wallpaperWanted()) {
+                    // The request was superseded (e.g. left and re-entered video mode); restart if still wanted.
+                    if (wallpaperWanted()) slideshowVideoView.post { syncWallpaperVideo() }
+                    return@runOnUiThread
+                }
+                videoWallpaperDeck.setVideos(urls)
+                if (urls.isEmpty()) {
+                    Log.w(WALLPAPER_TAG, "no wallpaper videos available; retrying")
+                    scheduleWallpaperRetry(WALLPAPER_RETRY_MS)
+                } else {
+                    Log.i(WALLPAPER_TAG, "loaded " + urls.size + " wallpaper videos")
+                    playNextWallpaperVideo()
+                }
+            }
+        }
+    }
+
+    private fun scheduleWallpaperRetry(delayMs: Long) {
+        wallpaperRetryJob?.cancel()
+        wallpaperRetryJob = uiScope.launch {
+            delay(delayMs)
+            wallpaperRetryJob = null
+            if (!wallpaperWanted()) return@launch
+            if (videoWallpaperDeck.size == 0) fetchWallpaperList() else playNextWallpaperVideo()
+        }
+    }
+
+    private fun playNextWallpaperVideo() {
+        if (!wallpaperWanted()) return
+        val texture = slideshowVideoView.surfaceTexture ?: return
+        val url = videoWallpaperDeck.next() ?: run {
+            scheduleWallpaperRetry(WALLPAPER_RETRY_MS)
+            return
+        }
+        releaseClip()
+        releaseWallpaperPlayer()
+        val generation = wallpaperGeneration
+        val player = MediaPlayer()
+        wallpaperPlayer = player
+        try {
+            player.setDataSource(url)
+            val surface = Surface(texture)
+            wallpaperSurface = surface
+            player.setSurface(surface)
+            player.setVolume(0f, 0f)
+            player.setOnVideoSizeChangedListener { mp, w, h ->
+                if (mp === wallpaperPlayer) applyAspectFillMatrix(slideshowVideoView, w, h)
+            }
+            player.setOnPreparedListener { mp ->
+                if (mp !== wallpaperPlayer || generation != wallpaperGeneration) return@setOnPreparedListener
+                val duration = try { mp.duration } catch (_: Exception) { 0 }
+                mp.isLooping = VideoWallpaperTiming.shouldLoop(duration)
+                applyAspectFillMatrix(slideshowVideoView, mp.videoWidth, mp.videoHeight)
+                mp.start()
+                Log.i(WALLPAPER_TAG, "playing wallpaper video duration=" + duration + "ms")
+                VideoWallpaperTiming.advanceAfterMs(duration)?.let { after ->
+                    wallpaperAdvanceJob?.cancel()
+                    wallpaperAdvanceJob = uiScope.launch {
+                        delay(after)
+                        if (generation == wallpaperGeneration && mp === wallpaperPlayer) playNextWallpaperVideo()
+                    }
+                }
+            }
+            player.setOnCompletionListener { mp ->
+                if (mp === wallpaperPlayer && generation == wallpaperGeneration) playNextWallpaperVideo()
+            }
+            player.setOnErrorListener { mp, what, extra ->
+                if (mp === wallpaperPlayer) {
+                    Log.w(WALLPAPER_TAG, "wallpaper video error what=" + what + " extra=" + extra + "; advancing")
+                    releaseWallpaperPlayer()
+                    scheduleWallpaperRetry(WALLPAPER_ERROR_RETRY_MS)
+                }
+                true
+            }
+            player.prepareAsync()
+        } catch (e: Exception) {
+            Log.w(WALLPAPER_TAG, "wallpaper video failed to start: " + e.message)
+            releaseWallpaperPlayer()
+            scheduleWallpaperRetry(WALLPAPER_ERROR_RETRY_MS)
+        }
+    }
+
+    private fun releaseWallpaperPlayer() {
+        wallpaperAdvanceJob?.cancel()
+        wallpaperAdvanceJob = null
+        val player = wallpaperPlayer
+        wallpaperPlayer = null
+        if (player != null) {
+            try {
+                player.setSurface(null)
+            } catch (_: Exception) {
+            }
+            player.release()
+        }
+        wallpaperSurface?.release()
+        wallpaperSurface = null
+    }
+
+    /** Stop video wallpaper playback and any pending fetch retry. */
+    private fun releaseWallpaperVideo() {
+        wallpaperGeneration++
+        wallpaperRetryJob?.cancel()
+        wallpaperRetryJob = null
+        releaseWallpaperPlayer()
     }
 
     private fun attachSpotifyCard(inSlideshow: Boolean) {
@@ -1609,6 +1840,9 @@ class MainActivity : Activity() {
         suspendedPanel.visibility = if (showSuspended) View.VISIBLE else View.GONE
         standbyContainer.visibility = if (stage == ScreenStage.STANDBY && !showSuspended) View.VISIBLE else View.GONE
         slideshowContainer.visibility = if (showSlideshow) View.VISIBLE else View.GONE
+        if (slideshowVideoMode) {
+            if (showSlideshow) syncWallpaperVideo() else releaseWallpaperVideo()
+        }
         callContainer.visibility = if (stage == ScreenStage.CALL) View.VISIBLE else View.GONE
         setupContainer.visibility = if (stage == ScreenStage.SETUP) View.VISIBLE else View.GONE
 
@@ -1979,6 +2213,27 @@ class MainActivity : Activity() {
         } else {
             scaleX = videoAspect / viewAspect
             scaleY = 1f
+        }
+        val m = Matrix()
+        m.setScale(scaleX, scaleY, vw / 2f, vh / 2f)
+        view.setTransform(m)
+    }
+
+    /** CENTER_CROP for TextureView: scale uniformly so the video fills the view, cropping overflow. */
+    private fun applyAspectFillMatrix(view: TextureView, videoW: Int, videoH: Int) {
+        val vw = view.width.toFloat()
+        val vh = view.height.toFloat()
+        if (vw <= 0f || vh <= 0f || videoW <= 0 || videoH <= 0) return
+        val videoAspect = videoW.toFloat() / videoH.toFloat()
+        val viewAspect = vw / vh
+        val scaleX: Float
+        val scaleY: Float
+        if (videoAspect > viewAspect) {
+            scaleX = videoAspect / viewAspect
+            scaleY = 1f
+        } else {
+            scaleX = 1f
+            scaleY = viewAspect / videoAspect
         }
         val m = Matrix()
         m.setScale(scaleX, scaleY, vw / 2f, vh / 2f)

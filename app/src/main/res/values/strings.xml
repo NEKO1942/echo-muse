@@ -70,6 +70,8 @@
     <string name="cd_night_mode">Night mode</string>
     <string name="cd_slideshow_mode">Slideshow mode</string>
     <string name="cd_exit_slideshow">Exit slideshow</string>
+    <string name="cd_video_slideshow_mode">Video wallpaper slideshow</string>
+    <string name="cd_photo_slideshow_mode">Photo slideshow</string>
     <string name="cd_normal_brightness">Normal brightness</string>
     <string name="cd_talk_with_muse">Talk with Muse</string>
     <string name="cd_back_to_standby">Back to standby</string>
