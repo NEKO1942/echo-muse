@@ -236,3 +236,4 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
 - **GitHub への push**: 上記コミット群はまだローカル `main` にのみ存在。公開／同期する場合は `git push origin main` を実行する。
 - **ユニットテスト**: 新機能追加時は必ず `.\gradlew.bat :app:testDebugUnitTest` で全件通過を確認してからインストールすること（スライドショー追加時点で 70 件すべて通過）。
 - **`neko` の再起動対策**: まだの場合は `ssh NEKO` で `sudo loginctl enable-linger neko` を実行しておくと、サーバー再起動後も `irodori-tts.service` が自動起動する。
+

@@ -273,6 +273,7 @@ class MainActivity : Activity() {
     private lateinit var clockTextView: TextView
     private lateinit var dateTextView: TextView
     private lateinit var pinnedNoticeView: TextView
+    private lateinit var standbyClockContainer: FrameLayout
     private lateinit var spotifyCard: FrameLayout
     private lateinit var spotifyArtView: ImageView
     private lateinit var spotifyTitleView: TextView
@@ -772,6 +773,7 @@ class MainActivity : Activity() {
             spotifyNextBtn = spotifyControlButton("\u25B6|", "\u6b21\u306e\u66f2") { EchoMuseRuntime.spotifyNext() }
             spotifyCard.place(spotifyNextBtn, 324, 70, 72, 28)
         }
+        standbyClockContainer = clock
         panel.place(clock, 35, 105, 440, 256)
         clock.pivotY = 105f
         clock.pivotX = 172f
@@ -838,12 +840,12 @@ class MainActivity : Activity() {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setShadowLayer(8f, 0f, 3f, 0x99000000.toInt())
         }
-        slideshowContainer.place(slideshowClockView, 42, 268, 520, 150)
+        slideshowContainer.place(slideshowClockView, 42, 268, 440, 150)
         slideshowDateView = label("", 26).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setShadowLayer(6f, 0f, 2f, 0x99000000.toInt())
         }
-        slideshowContainer.place(slideshowDateView, 48, 410, 500, 44)
+        slideshowContainer.place(slideshowDateView, 48, 410, 440, 44)
         val exitBtn = roundButton(R.drawable.ic_slideshow, getString(R.string.cd_exit_slideshow)) {
             setSlideshowMode(false)
         }.apply { alpha = 0.45f }
@@ -857,8 +859,10 @@ class MainActivity : Activity() {
         if (enabled) {
             walk.stop()
             releaseClip()
+            attachSpotifyCard(true)
             slideshowContainer.visibility = View.VISIBLE
             updateClockText()
+            renderSpotifyCard(EchoMuseRuntime.state.value)
             slideshowHasPhoto = false
             startSlideshowTimer(loadFirst = true)
         } else {
@@ -866,8 +870,22 @@ class MainActivity : Activity() {
             stopSlideshowTimer()
             slideshowBgA.animate().cancel()
             slideshowBgB.animate().cancel()
+            attachSpotifyCard(false)
             slideshowContainer.visibility = View.GONE
             renderState(EchoMuseRuntime.state.value)
+        }
+    }
+
+    private fun attachSpotifyCard(inSlideshow: Boolean) {
+        if (!::spotifyCard.isInitialized || !::standbyClockContainer.isInitialized || !::slideshowContainer.isInitialized) return
+        val target: FrameLayout = if (inSlideshow) slideshowContainer else standbyClockContainer
+        if (spotifyCard.parent !== target) {
+            (spotifyCard.parent as? android.view.ViewGroup)?.removeView(spotifyCard)
+            if (inSlideshow) {
+                target.place(spotifyCard, 500, 348, 432, 106)
+            } else {
+                target.place(spotifyCard, 4, 146, 432, 106)
+            }
         }
     }
 
@@ -2113,4 +2131,5 @@ class MainActivity : Activity() {
 
 internal fun parseCallLimitMinutes(text: String): Int? =
     text.toIntOrNull()?.takeIf { it in 1..60 }
+
 
