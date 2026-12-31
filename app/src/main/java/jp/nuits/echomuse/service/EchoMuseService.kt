@@ -102,6 +102,32 @@ object EchoMuseRuntime {
     internal val commandPermissions = CommandPermissions()
 
     private var appContext: Context? = null
+    private var spotifyClient: SpotifyNowPlayingClient? = null
+    private var spotifyCollectJob: Job? = null
+
+    @Synchronized
+    internal fun startSpotifyNowPlaying(context: Context) {
+        if (spotifyClient != null) return
+        val client = SpotifyNowPlayingClient(context.applicationContext) {
+            _state.value.callPhase == CallPhase.IDLE
+        }
+        spotifyClient = client
+        spotifyCollectJob = scope.launch {
+            client.nowPlaying.collect { track ->
+                _state.update { s -> if (s.spotifyNowPlaying == track) s else s.copy(spotifyNowPlaying = track) }
+            }
+        }
+        client.start()
+    }
+
+    @Synchronized
+    internal fun stopSpotifyNowPlaying() {
+        spotifyCollectJob?.cancel()
+        spotifyCollectJob = null
+        spotifyClient?.stop()
+        spotifyClient = null
+        _state.update { s -> s.copy(spotifyNowPlaying = null) }
+    }
 
     private fun s(resId: Int, fallback: String): String = AppStrings.get(appContext, resId, fallback)
 
@@ -1945,6 +1971,7 @@ class EchoMuseService : Service() {
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
         EchoMuseRuntime.initialize(this)
+        EchoMuseRuntime.startSpotifyNowPlaying(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -1954,6 +1981,7 @@ class EchoMuseService : Service() {
     }
 
     override fun onDestroy() {
+        EchoMuseRuntime.stopSpotifyNowPlaying()
         EchoMuseRuntime.closeSoundPlayer()
         super.onDestroy()
     }

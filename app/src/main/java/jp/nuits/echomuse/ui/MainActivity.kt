@@ -73,6 +73,7 @@ import jp.nuits.echomuse.service.EchoMuseUiState
 import jp.nuits.echomuse.service.ErrorSeverity
 import jp.nuits.echomuse.service.MediaAccessService
 import jp.nuits.echomuse.service.ScreenStage
+import jp.nuits.echomuse.service.SpotifyNowPlaying
 import jp.nuits.echomuse.service.WakeTest
 import jp.nuits.muse.protocol.AvatarAssets
 import jp.nuits.muse.protocol.GadgetStateStore
@@ -272,6 +273,15 @@ class MainActivity : Activity() {
     private lateinit var clockTextView: TextView
     private lateinit var dateTextView: TextView
     private lateinit var pinnedNoticeView: TextView
+    private lateinit var spotifyCard: FrameLayout
+    private lateinit var spotifyArtView: ImageView
+    private lateinit var spotifyTitleView: TextView
+    private lateinit var spotifyArtistView: TextView
+    private lateinit var spotifyProgressFill: View
+    private var spotifyCompactApplied: Boolean? = null
+    private var spotifyArtUrl: String? = null
+    private var spotifyArtBitmap: Bitmap? = null
+    private val spotifyArtExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private lateinit var standbyNightBtn: TextView
     private lateinit var standbyPrimaryCard: FrameLayout
     private lateinit var standbyAvatarImage: ImageView
@@ -362,6 +372,7 @@ class MainActivity : Activity() {
         clockJob = uiScope.launch {
             while (isActive) {
                 updateClockText()
+                updateSpotifyProgress()
                 walk.tick(standbyContainer.isShown && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE,
                     EchoMuseRuntime.state.value.nightDimEnabled)
                 delay(1000L)
@@ -496,6 +507,7 @@ class MainActivity : Activity() {
         callLiveSurface?.release()
         callLiveSurface = null
         clockJob?.cancel()
+        spotifyArtExecutor.shutdownNow()
         chatDialog?.dismiss()
         uiScope.cancel()
         super.onDestroy()
@@ -679,6 +691,42 @@ class MainActivity : Activity() {
             place(dateTextView, 9, 157, 410, 42)
             pinnedNoticeView = label("", 17).apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
             place(pinnedNoticeView, 9, 200, 426, 56)
+            spotifyCard = FrameLayout(context).apply {
+                visibility = View.GONE
+                background = roundedBg(0x780D1528, 18f, 0x33FFFFFF, dp(1))
+                outlineProvider = roundedOutline(18f)
+                clipToOutline = true
+            }
+            place(spotifyCard, 4, 160, 432, 92)
+            spotifyArtView = ImageView(context).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = roundedBg(0x33FFFFFF, 12f)
+                outlineProvider = roundedOutline(12f)
+                clipToOutline = true
+            }
+            spotifyCard.place(spotifyArtView, 12, 12, 68, 68)
+            spotifyCard.place(View(context).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(0xFF1DB954.toInt())
+                }
+            }, 92, 23, 8, 8)
+            spotifyTitleView = label("", 18, true).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            spotifyCard.place(spotifyTitleView, 108, 14, 310, 26)
+            spotifyArtistView = label("", 14).apply {
+                setTextColor(0xFFD4DDF0.toInt())
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            spotifyCard.place(spotifyArtistView, 92, 42, 326, 22)
+            spotifyCard.place(View(context).apply { background = roundedBg(0x33FFFFFF, 3f) }, 92, 74, 326, 5)
+            spotifyProgressFill = View(context).apply { background = roundedBg(0xFF1DB954.toInt(), 3f) }
+            spotifyCard.place(spotifyProgressFill, 92, 74, 0, 5)
         }
         panel.place(clock, 35, 105, 440, 256)
         clock.pivotY = 105f
@@ -1427,6 +1475,7 @@ class MainActivity : Activity() {
             standbyNightBtn.contentDescription = if (st.nightDimEnabled) getString(R.string.cd_normal_brightness) else getString(R.string.cd_night_mode)
         }
         pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
+        renderSpotifyCard(st)
         val standbyAvatar = localAvatarAssets ?: st.avatarAssets
         val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && (localAvatarAssets != null || st.avatarAssets.hasAnyMedia)
         standbyPrimaryTitle.visibility = if (hasAvatar) View.GONE else View.VISIBLE
@@ -1759,6 +1808,96 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+    private fun setFrame(view: View, top: Int? = null, height: Int? = null, width: Int? = null) {
+        val lp = view.layoutParams as? FrameLayout.LayoutParams ?: return
+        var changed = false
+        if (top != null && lp.topMargin != top) { lp.topMargin = top; changed = true }
+        if (height != null && lp.height != height) { lp.height = height; changed = true }
+        if (width != null && lp.width != width) { lp.width = width; changed = true }
+        if (changed) view.layoutParams = lp
+    }
+
+    private fun renderSpotifyCard(st: EchoMuseUiState) {
+        if (!::spotifyCard.isInitialized) return
+        val track = st.spotifyNowPlaying?.takeIf { it.isPlaying }
+        if (track == null) {
+            if (spotifyCard.visibility != View.GONE) spotifyCard.visibility = View.GONE
+            if (spotifyCompactApplied != false) {
+                spotifyCompactApplied = false
+                clockTextView.setTextSize(TypedValue.COMPLEX_UNIT_PX, 144f)
+                setFrame(clockTextView, height = 170)
+                dateTextView.setTextSize(TypedValue.COMPLEX_UNIT_PX, 26f)
+                setFrame(dateTextView, top = 157, height = 42)
+            }
+            if (pinnedNoticeView.visibility != View.VISIBLE) pinnedNoticeView.visibility = View.VISIBLE
+            return
+        }
+        if (spotifyCompactApplied != true) {
+            spotifyCompactApplied = true
+            clockTextView.setTextSize(TypedValue.COMPLEX_UNIT_PX, 104f)
+            setFrame(clockTextView, height = 114)
+            dateTextView.setTextSize(TypedValue.COMPLEX_UNIT_PX, 21f)
+            setFrame(dateTextView, top = 112, height = 34)
+        }
+        val noticeVisibility = if (st.linkConnected) View.GONE else View.VISIBLE
+        if (pinnedNoticeView.visibility != noticeVisibility) pinnedNoticeView.visibility = noticeVisibility
+        if (spotifyCard.visibility != View.VISIBLE) spotifyCard.visibility = View.VISIBLE
+        spotifyCard.alpha = if (st.nightDimEnabled) 0.72f else 1f
+        if (spotifyTitleView.text.toString() != track.trackName) spotifyTitleView.text = track.trackName
+        if (spotifyArtistView.text.toString() != track.artistName) spotifyArtistView.text = track.artistName
+        applySpotifyProgress(track)
+        loadSpotifyArtwork(track.artworkUrl)
+    }
+
+    private fun applySpotifyProgress(track: SpotifyNowPlaying) {
+        val elapsed = (System.currentTimeMillis() - track.updatedAtMs).coerceAtLeast(0L)
+        val position = track.progressMs + elapsed
+        val fraction = if (track.durationMs > 0L) (position.toFloat() / track.durationMs).coerceIn(0f, 1f) else 0f
+        setFrame(spotifyProgressFill, width = (326f * fraction).toInt())
+    }
+
+    private fun updateSpotifyProgress() {
+        if (!::spotifyCard.isInitialized || spotifyCard.visibility != View.VISIBLE) return
+        val track = EchoMuseRuntime.state.value.spotifyNowPlaying?.takeIf { it.isPlaying } ?: return
+        applySpotifyProgress(track)
+    }
+
+    private fun loadSpotifyArtwork(url: String?) {
+        if (url == spotifyArtUrl) {
+            if (spotifyArtBitmap != null && spotifyArtView.drawable == null) spotifyArtView.setImageBitmap(spotifyArtBitmap)
+            return
+        }
+        spotifyArtUrl = url
+        spotifyArtBitmap = null
+        spotifyArtView.setImageDrawable(null)
+        if (url.isNullOrBlank()) return
+        spotifyArtExecutor.execute {
+            val bitmap = try {
+                val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                }
+                try {
+                    conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (spotifyArtUrl != url || isDestroyed) return@runOnUiThread
+                if (bitmap != null) {
+                    spotifyArtBitmap = bitmap
+                    spotifyArtView.setImageBitmap(bitmap)
+                } else {
+                    // Allow a retry on the next render.
+                    spotifyArtUrl = null
+                }
+            }
+        }
+    }
 }
 
 internal fun parseCallLimitMinutes(text: String): Int? =
