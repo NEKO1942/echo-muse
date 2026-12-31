@@ -859,12 +859,15 @@ class MainActivity : Activity() {
             setPadding(44, 0, 44, 0)
         }
         standbyPrimaryCard.addView(standbyPrimaryTitle, MATCH_PARENT, MATCH_PARENT)
-        talk = label("", 25, true).apply {
+        talk = label("", 17, true).apply {
             setTextColor(ink)
             maxLines = 1
+            maxWidth = 438
+            ellipsize = TextUtils.TruncateAt.END
             setOnClickListener { standbyPrimaryCard.performClick() }
         }
-        panel.place(talk, 40, 372, 438, 74)
+        // Compact pill sized to its content, left-aligned with the clock.
+        panel.place(talk, 40, 372, WRAP_CONTENT, 48)
         walk = StandbyMotion(panel, lake, shade, portrait, clock, talk,
             listOf(gear, standbySlideshowBtn, standbyNightBtn, brand))
     }
@@ -2058,12 +2061,14 @@ class MainActivity : Activity() {
         }
         if (talk.text != action) {
             talk.text = action
-            val inset = if (blocked || st.errorSeverity != ErrorSeverity.NONE) 16 else 96
-            talk.setPadding(inset, 0, inset, 0)
-            talk.background = roundedBg(if (blocked) 0x20FFFFFF else mint, 37f)
+            talk.setPadding(20, 0, 20, 0)
+            talk.background = roundedBg(if (blocked) 0x20FFFFFF else mint, 24f)
             talk.setTextColor(if (blocked) Color.WHITE else ink)
             if (blocked || st.errorSeverity != ErrorSeverity.NONE) talk.setCompoundDrawables(null, null, null, null)
-            else talk.icon(R.drawable.ic_mic, 30, ink)
+            else {
+                talk.icon(R.drawable.ic_mic, 20, ink)
+                talk.compoundDrawablePadding = 8
+            }
         }
         if (micState.tag != muted) {
             micState.tag = muted
