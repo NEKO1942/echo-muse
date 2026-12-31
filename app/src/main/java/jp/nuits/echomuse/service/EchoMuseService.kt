@@ -45,6 +45,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import jp.nuits.echomuse.R
 import jp.nuits.echomuse.audio.EarconPlayer
+import jp.nuits.echomuse.audio.Sbv2TtsPlayer
+import jp.nuits.echomuse.audio.SilentVoicePcmSink
 import jp.nuits.echomuse.ui.MainActivity
 import jp.nuits.muse.audio.AndroidPcm24kTrack
 import jp.nuits.muse.audio.AndroidSoundPlayer
@@ -170,7 +172,7 @@ object EchoMuseRuntime {
         nowElapsedMs: Long,
         player: SoundPlayer? = synchronized(soundPlayerLock) { soundPlayer },
         captureStartElapsedMs: Long = nowElapsedMs,
-    ): Boolean = soundEchoGuard.overlaps(player, captureStartElapsedMs, nowElapsedMs)
+    ): Boolean = soundEchoGuard.overlaps(player, captureStartElapsedMs, nowElapsedMs) || sbv2TtsPlayer.isBusy(nowElapsedMs)
 
     internal fun callSilenceConfigFor(wakeGeneration: Long?): CallSilenceConfig =
         CallSilenceConfig(
@@ -245,6 +247,7 @@ object EchoMuseRuntime {
     private const val CALL_AVATAR_SYNC_INTERVAL_MS = 2_000L
 
     private val soundEchoGuard = PlaybackEchoGuard(SOUND_ECHO_TAIL_MS)
+    private val sbv2TtsPlayer = Sbv2TtsPlayer()
 
     @Volatile
     private var currentCall: RealtimeCall? = null
@@ -1031,10 +1034,18 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         Log.i(TAG, "Silence countdown: $seconds")
                     }
                 }
-                val events = CallCoordinator(_state, { isCallGenActive(callGen) }, silenceTimer) {
-                    preRollBuffer.muteUntil(SystemClock.elapsedRealtime() + READY_CHIME_MUTE_MS)
-                    EarconPlayer.playReadyChime()
-                }
+                val events = CallCoordinator(
+                    _state = _state,
+                    active = { isCallGenActive(callGen) },
+                    silenceTimer = silenceTimer,
+                    playReady = {
+                        preRollBuffer.muteUntil(SystemClock.elapsedRealtime() + READY_CHIME_MUTE_MS)
+                        EarconPlayer.playReadyChime()
+                    },
+                    onSpeakDelta = { id, text -> sbv2TtsPlayer.onTranscriptDelta(id, text) },
+                    onSpeakDone = { id, text -> sbv2TtsPlayer.onTranscriptDone(id, text) },
+                    onSpeakFlush = { sbv2TtsPlayer.flush() },
+                )
                 fun cleanupFailure(session: LinkSession): (String, ByteArray) -> Unit = { id, body ->
                     enqueuePendingEndCall(ownerKey, session.vmId, id, body)
                 }
@@ -1085,7 +1096,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         currentCall = call
                     }
                     val reason = try {
-                        call.run(pcmSource, createdTrack)
+                        call.run(pcmSource, SilentVoicePcmSink)
                     } finally {
                         admissionSent = call.admissionSent
                     }
@@ -1159,6 +1170,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                 } catch (_: Exception) {
                 }
                 if (endedAsActiveCall) {
+                    sbv2TtsPlayer.flush()
                     closeSoundPlayer()
                     soundEchoGuard.suppressFor(END_CHIME_MUTE_MS)
                     resetCallState(SystemClock.elapsedRealtime() + POST_HANGUP_GUARD_MS)
@@ -1247,6 +1259,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
         resetCallState(guardUntil)
         if (wasActive) {
+            sbv2TtsPlayer.flush()
             closeSoundPlayer()
             soundEchoGuard.suppressFor(END_CHIME_MUTE_MS)
             EarconPlayer.playEndChime()

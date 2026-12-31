@@ -1,4 +1,4 @@
-package jp.nuits.echomuse.service
+﻿package jp.nuits.echomuse.service
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -11,6 +11,9 @@ internal class CallCoordinator(
     private val active: () -> Boolean,
     private val silenceTimer: CallSilenceTimer,
     private val playReady: () -> Unit,
+    private val onSpeakDelta: (String?, String) -> Unit = { _, _ -> },
+    private val onSpeakDone: (String?, String) -> Unit = { _, _ -> },
+    private val onSpeakFlush: () -> Unit = {},
 ) {
     private val transcript = CallTranscript()
 
@@ -46,20 +49,26 @@ internal class CallCoordinator(
                 }
             }
             is VoiceCallEvent.TranscriptDelta -> {
-                val text = transcript.update(ev.responseId, sanitizeDisplayText(ev.text), final = false)
+                val delta = sanitizeDisplayText(ev.text)
+                onSpeakDelta(ev.responseId, delta)
+                val text = transcript.update(ev.responseId, delta, final = false)
                 silenceTimer.reply(text.takeLast(32))
                 updateCall { it.copy(callPhase = CallPhase.SPEAKING, transcriptText = text) }
             }
             is VoiceCallEvent.TranscriptDone -> {
                 val cleaned = sanitizeDisplayText(ev.text)
                 if (cleaned.isNotEmpty()) {
+                    onSpeakDone(ev.responseId, cleaned)
                     silenceTimer.reply(cleaned)
                     val text = transcript.update(ev.responseId, cleaned, final = true)
                     updateCall { it.copy(transcriptText = text) }
                 }
             }
             is VoiceCallEvent.AudioLevel -> audioLevel(ev.micRms, ev.speaking)
-            is VoiceCallEvent.PlaybackFlushed -> updateCall { it.copy(callPhase = CallPhase.LISTENING) }
+            is VoiceCallEvent.PlaybackFlushed -> {
+                onSpeakFlush()
+                updateCall { it.copy(callPhase = CallPhase.LISTENING) }
+            }
             is VoiceCallEvent.ResponseStarted,
             is VoiceCallEvent.ResponseDone,
             is VoiceCallEvent.AudioChunk,
@@ -100,3 +109,4 @@ internal fun sanitizeDisplayText(raw: String): String =
             if (ch == '\n' || ch == '\t' || ch.code >= 0x20) append(ch)
         }
     }
+
