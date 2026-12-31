@@ -1,4 +1,4 @@
-﻿package jp.nuits.echomuse.ui
+package jp.nuits.echomuse.ui
 
 import android.Manifest
 import jp.nuits.echomuse.R
@@ -22,6 +22,10 @@ import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
@@ -404,6 +408,7 @@ class MainActivity : Activity() {
         private const val SLIDESHOW_FADE_MS = 800L
         private const val WALLPAPER_TAG = "EchoMuseWallpaper"
         private const val TAG_IDLE_ROTATION = "EchoMuseIdleMotion"
+        private const val TAG_AMBIENT_LIGHT = "EchoMuseAmbientLight"
         private const val WALLPAPER_RETRY_MS = 5_000L
         private const val WALLPAPER_ERROR_RETRY_MS = 2_000L
         private const val SLIDESHOW_TAG = "EchoMuseSlideshow"
@@ -433,6 +438,7 @@ class MainActivity : Activity() {
         clockJob = uiScope.launch {
             while (isActive) {
                 updateClockText()
+                evaluateAmbientLight()
                 refreshStandbyMotionContext()
                 updateSpotifyProgress()
                 walk.tick(standbyContainer.isShown && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE &&
@@ -459,6 +465,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        startAmbientLightSensing()
         renderState(EchoMuseRuntime.state.value)
         if (slideshowMode) {
             if (slideshowVideoMode) syncWallpaperVideo() else startSlideshowTimer(loadFirst = !slideshowHasPhoto)
@@ -559,6 +566,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        stopAmbientLightSensing()
         if (EchoMuseRuntime.state.value.wakeTuning) EchoMuseRuntime.endWakeTuning()
         EchoMuseRuntime.commandPermissions.openSettings = null
         resumed = false
@@ -750,7 +758,7 @@ class MainActivity : Activity() {
             addView(micState)
         }
         panel.place(brand, 40, 28, 244, 54)
-        standbyNightBtn = roundButton(R.drawable.ic_moon, getString(R.string.cd_night_mode)) { EchoMuseRuntime.toggleNightDim() }
+        standbyNightBtn = roundButton(R.drawable.ic_moon, getString(R.string.cd_night_mode)) { toggleNightModeManually() }
         panel.place(standbyNightBtn, 292, 28, 54, 54)
         standbySlideshowBtn = roundButton(R.drawable.ic_slideshow, getString(R.string.cd_slideshow_mode)) {
             setSlideshowMode(!slideshowMode)
@@ -2385,6 +2393,134 @@ class MainActivity : Activity() {
             swapClipSeamlessly(standbyAvatarVideo, local.idleClipFor(name), localAvatarAssets!!)
         }
         return local.idleClipFor(name)
+    }
+
+    private val ambientLightController by lazy {
+        AmbientLightNightModeController(EchoMuseRuntime.state.value.nightDimEnabled)
+    }
+    private var ambientLightRegistered = false
+    private var lastLoggedLux: Float? = null
+    private var ambientSettledZone: Int? = null
+    private var ambientZoneSinceMs = 0L
+    private var ambientCurrentZone: Int? = null
+
+    private val ambientLightListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            if (!ambientLightRegistered || event.sensor.type != Sensor.TYPE_LIGHT) return
+            val lux = event.values.firstOrNull() ?: return
+            if (lux.isNaN() || lux < 0f) return
+            val previous = lastLoggedLux
+            val zoneChanged = previous == null || luxZone(previous) != luxZone(lux)
+            if (previous == null || zoneChanged ||
+                kotlin.math.abs(lux - previous) >= maxOf(5f, previous * 0.2f)
+            ) {
+                Log.i(
+                    TAG_AMBIENT_LIGHT,
+                    "lux=" + lux + " zone=" + luxZoneName(luxZone(lux)) +
+                        " nightMode=" + EchoMuseRuntime.state.value.nightDimEnabled +
+                        " manualOverride=" + ambientLightController.manualOverrideActive,
+                )
+                lastLoggedLux = lux
+            }
+            val now = SystemClock.elapsedRealtime()
+            if (ambientCurrentZone != luxZone(lux)) {
+                ambientCurrentZone = luxZone(lux)
+                ambientZoneSinceMs = now
+            }
+            applyAmbientTransition(ambientLightController.onLux(lux, now))
+            logSettledAmbientZone(now)
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
+    private fun luxZone(lux: Float): Int = when {
+        lux <= AmbientLightNightModeController.DARK_LUX_THRESHOLD -> -1
+        lux >= AmbientLightNightModeController.BRIGHT_LUX_THRESHOLD -> 1
+        else -> 0
+    }
+
+    private fun luxZoneName(zone: Int): String = when (zone) {
+        -1 -> "dark"
+        1 -> "bright"
+        else -> "middle"
+    }
+
+    private fun startAmbientLightSensing() {
+        if (ambientLightRegistered) return
+        val manager = getSystemService(SensorManager::class.java)
+        val sensor = manager?.getDefaultSensor(Sensor.TYPE_LIGHT)
+        if (manager == null || sensor == null) {
+            Log.i(TAG_AMBIENT_LIGHT, "light sensor unavailable; manual night mode only")
+            return
+        }
+        ambientLightController.resetSensor()
+        lastLoggedLux = null
+        ambientSettledZone = null
+        ambientCurrentZone = null
+        ambientLightRegistered = manager.registerListener(
+            ambientLightListener,
+            sensor,
+            SensorManager.SENSOR_DELAY_NORMAL,
+        )
+        if (!ambientLightRegistered) {
+            Log.w(TAG_AMBIENT_LIGHT, "could not register light sensor; manual night mode only")
+        }
+    }
+
+    private fun stopAmbientLightSensing() {
+        if (!ambientLightRegistered) return
+        ambientLightRegistered = false
+        getSystemService(SensorManager::class.java)?.unregisterListener(ambientLightListener)
+        ambientLightController.resetSensor()
+    }
+
+    private fun evaluateAmbientLight() {
+        if (!ambientLightRegistered) return
+        val now = SystemClock.elapsedRealtime()
+        applyAmbientTransition(ambientLightController.evaluate(now))
+        logSettledAmbientZone(now)
+    }
+
+    private fun logSettledAmbientZone(nowMs: Long) {
+        val zone = ambientCurrentZone ?: return
+        if (zone == ambientSettledZone) return
+        val required = when (zone) {
+            -1 -> AmbientLightNightModeController.DARK_DEBOUNCE_MS
+            1 -> AmbientLightNightModeController.BRIGHT_DEBOUNCE_MS
+            else -> 0L
+        }
+        if (nowMs - ambientZoneSinceMs < required) return
+        ambientSettledZone = zone
+        Log.i(
+            TAG_AMBIENT_LIGHT,
+            "stable lux=" + ambientLightController.latestLux + " zone=" + luxZoneName(zone) +
+                " nightMode=" + EchoMuseRuntime.state.value.nightDimEnabled +
+                " manualOverride=" + ambientLightController.manualOverrideActive,
+        )
+    }
+
+    private fun applyAmbientTransition(nightMode: Boolean?) {
+        if (nightMode == null) return
+        Log.i(
+            TAG_AMBIENT_LIGHT,
+            "auto night mode -> " + nightMode + " lux=" + ambientLightController.latestLux,
+        )
+        EchoMuseRuntime.setNightDim(nightMode)
+        renderState(EchoMuseRuntime.state.value)
+        refreshStandbyMotionContext()
+    }
+
+    private fun toggleNightModeManually() {
+        EchoMuseRuntime.toggleNightDim()
+        val enabled = EchoMuseRuntime.state.value.nightDimEnabled
+        ambientLightController.onManualToggle(enabled)
+        Log.i(
+            TAG_AMBIENT_LIGHT,
+            "manual night mode -> " + enabled + " lux=" + ambientLightController.latestLux,
+        )
+        renderState(EchoMuseRuntime.state.value)
+        refreshStandbyMotionContext()
     }
 
     /** Re-evaluates night mode, Spotify playback and the 23:00 / 06:00 boundary while standby is showing. */

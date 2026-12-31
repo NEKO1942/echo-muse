@@ -345,6 +345,18 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
   6. 判定中に「Hey Muse」などで Muse 通話が始まっていた場合は結果を無視し、通話を妨げない。不一致や通信エラーの場合も何もしない。
 - **制約**: 待機中のあらゆる発話（テレビの音など）が neko に送られて判定されるが、アレクサの呼びかけ＋PC 起動指示に一致しない限り何も起きない。
 
+### 4.9 照度センサーによるお休みモードの自動切り替え
+
+- `MainActivity` は `onResume()` で `Sensor.TYPE_LIGHT`（`SENSOR_DELAY_NORMAL`）を登録し、`onPause()` で解除する。照度センサーがない端末では何もせず、従来どおり月アイコンで手動切り替えできる。
+- 判定は `AmbientLightNightModeController` が行う。
+  - **5 lux 以下**が **5 秒**続いたら、お休みモードを ON（`nightDimEnabled`、`dimScrimView`、画面輝度、月アイコンを更新し、待機アバターを即座に `sleeping.mp4` へ切り替え）。
+  - **15 lux 以上**が **3 秒**続いたら、お休みモードを OFF にし、Spotify 再生や時間帯に応じた待機モーションへ戻す。
+  - **5 lux 超〜15 lux 未満**は現在の状態を維持し、途中の切り替えタイマーを取り消す。
+  - Echo Show 5 の照度センサーは値が変化したときだけ通知するため、最新値を保持し、センサー通知時と 1 秒ごとの時計更新時の両方で判定する。
+- 月アイコンで手動切り替えした場合は、その選択を優先する。暗い部屋で手動 OFF にした場合は 15 lux 以上が 3 秒続くまで、明るい部屋で手動 ON にした場合は 5 lux 以下が 5 秒続くまで手動設定を維持し、その後は自動切り替えに戻る。
+- 照度の初回値、主要な変化、安定した状態、自動／手動の切り替えは logcat の `EchoMuseAmbientLight` タグに出力する。
+- 単体テスト: `app/src/test/java/jp/nuits/echomuse/ui/AmbientLightNightModeControllerTest.kt`
+
 ---
 
 ## 5. カスタムコミット履歴（`9ec27fd..HEAD`）
