@@ -289,6 +289,19 @@ class MainActivity : Activity() {
     private var spotifyArtBitmap: Bitmap? = null
     private val spotifyArtExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private lateinit var standbyNightBtn: TextView
+    private lateinit var standbySlideshowBtn: TextView
+    private lateinit var slideshowContainer: FrameLayout
+    private lateinit var slideshowBgA: ImageView
+    private lateinit var slideshowBgB: ImageView
+    private lateinit var slideshowClockView: TextView
+    private lateinit var slideshowDateView: TextView
+    private var slideshowMode = false
+    private var slideshowFrontIsA = true
+    private var slideshowHasPhoto = false
+    private var slideshowGeneration = 0
+    private var slideshowJob: Job? = null
+    private val slideshowDeck = SlideshowDeck()
+    private val slideshowExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private lateinit var standbyPrimaryCard: FrameLayout
     private lateinit var standbyAvatarImage: ImageView
     private lateinit var standbyAvatarVideo: TextureView
@@ -354,6 +367,8 @@ class MainActivity : Activity() {
     companion object {
         private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
         private const val REQ_PERMISSIONS = 2001
+        private const val SLIDESHOW_INTERVAL_MS = 15_000L
+        private const val SLIDESHOW_FADE_MS = 800L
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -379,7 +394,8 @@ class MainActivity : Activity() {
             while (isActive) {
                 updateClockText()
                 updateSpotifyProgress()
-                walk.tick(standbyContainer.isShown && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE,
+                walk.tick(standbyContainer.isShown && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE &&
+                    !(slideshowMode && slideshowContainer.isShown),
                     EchoMuseRuntime.state.value.nightDimEnabled)
                 delay(1000L)
             }
@@ -403,6 +419,7 @@ class MainActivity : Activity() {
         super.onResume()
         resumed = true
         renderState(EchoMuseRuntime.state.value)
+        if (slideshowMode) startSlideshowTimer(loadFirst = !slideshowHasPhoto)
         applyImmersiveFullscreen()
         EchoMuseRuntime.refreshPermissions()
         val permissions = EchoMuseRuntime.commandPermissions
@@ -505,6 +522,7 @@ class MainActivity : Activity() {
         super.onPause()
         walk.stop()
         releaseClip()
+        stopSlideshowTimer()
     }
 
     override fun onDestroy() {
@@ -514,6 +532,8 @@ class MainActivity : Activity() {
         callLiveSurface = null
         clockJob?.cancel()
         spotifyArtExecutor.shutdownNow()
+        stopSlideshowTimer()
+        slideshowExecutor.shutdownNow()
         chatDialog?.dismiss()
         uiScope.cancel()
         super.onDestroy()
@@ -677,9 +697,13 @@ class MainActivity : Activity() {
             micState = label("", 17, true).apply { setPadding(12, 0, 0, 0) }
             addView(micState)
         }
-        panel.place(brand, 40, 28, 310, 54)
+        panel.place(brand, 40, 28, 244, 54)
         standbyNightBtn = roundButton(R.drawable.ic_moon, getString(R.string.cd_night_mode)) { EchoMuseRuntime.toggleNightDim() }
-        panel.place(standbyNightBtn, 356, 28, 54, 54)
+        panel.place(standbyNightBtn, 292, 28, 54, 54)
+        standbySlideshowBtn = roundButton(R.drawable.ic_slideshow, getString(R.string.cd_slideshow_mode)) {
+            setSlideshowMode(!slideshowMode)
+        }
+        panel.place(standbySlideshowBtn, 358, 28, 54, 54)
         val gear = roundButton(R.drawable.ic_gear, getString(R.string.cd_settings)) {
             walk.stop()
             renderSettings(EchoMuseRuntime.state.value)
@@ -785,7 +809,128 @@ class MainActivity : Activity() {
             setOnClickListener { standbyPrimaryCard.performClick() }
         }
         panel.place(talk, 40, 372, 438, 74)
-        walk = StandbyMotion(panel, lake, shade, portrait, clock, talk, listOf(gear, standbyNightBtn, brand))
+        walk = StandbyMotion(panel, lake, shade, portrait, clock, talk,
+            listOf(gear, standbySlideshowBtn, standbyNightBtn, brand))
+        addView(buildSlideshowLayout(), MATCH_PARENT, MATCH_PARENT)
+    }
+
+    // Full-screen photo slideshow overlay inside standbyContainer, so call / setup / settings stay on top.
+    private fun buildSlideshowLayout(): FrameLayout {
+        slideshowContainer = FrameLayout(this).apply {
+            visibility = View.GONE
+            setBackgroundColor(Color.BLACK)
+            isClickable = true
+        }
+        slideshowBgA = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+        slideshowBgB = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            alpha = 0f
+        }
+        slideshowContainer.addView(slideshowBgA, MATCH_PARENT, MATCH_PARENT)
+        slideshowContainer.addView(slideshowBgB, MATCH_PARENT, MATCH_PARENT)
+        slideshowContainer.addView(View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0x00000000, 0x33000000, 0x99000000.toInt()))
+        }, MATCH_PARENT, MATCH_PARENT)
+        slideshowClockView = label("", 128).apply {
+            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+            letterSpacing = -0.04f
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setShadowLayer(8f, 0f, 3f, 0x99000000.toInt())
+        }
+        slideshowContainer.place(slideshowClockView, 42, 268, 520, 150)
+        slideshowDateView = label("", 26).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setShadowLayer(6f, 0f, 2f, 0x99000000.toInt())
+        }
+        slideshowContainer.place(slideshowDateView, 48, 410, 500, 44)
+        val exitBtn = roundButton(R.drawable.ic_slideshow, getString(R.string.cd_exit_slideshow)) {
+            setSlideshowMode(false)
+        }.apply { alpha = 0.45f }
+        slideshowContainer.place(exitBtn, 882, 24, 54, 54)
+        return slideshowContainer
+    }
+
+    private fun setSlideshowMode(enabled: Boolean) {
+        if (!::slideshowContainer.isInitialized || slideshowMode == enabled) return
+        slideshowMode = enabled
+        if (enabled) {
+            walk.stop()
+            releaseClip()
+            slideshowContainer.visibility = View.VISIBLE
+            updateClockText()
+            slideshowHasPhoto = false
+            startSlideshowTimer(loadFirst = true)
+        } else {
+            slideshowGeneration++
+            stopSlideshowTimer()
+            slideshowBgA.animate().cancel()
+            slideshowBgB.animate().cancel()
+            slideshowContainer.visibility = View.GONE
+            renderState(EchoMuseRuntime.state.value)
+        }
+    }
+
+    private fun startSlideshowTimer(loadFirst: Boolean) {
+        stopSlideshowTimer()
+        val generation = slideshowGeneration
+        slideshowJob = uiScope.launch {
+            if (loadFirst) loadSlideshowPhoto(generation, animate = false, reload = true)
+            while (isActive) {
+                delay(SLIDESHOW_INTERVAL_MS)
+                if (slideshowMode && resumed) loadSlideshowPhoto(generation, animate = slideshowHasPhoto, reload = false)
+            }
+        }
+    }
+
+    private fun stopSlideshowTimer() {
+        slideshowJob?.cancel()
+        slideshowJob = null
+    }
+
+    private fun loadSlideshowPhoto(generation: Int, animate: Boolean, reload: Boolean) {
+        val dir = getExternalFilesDir("slideshow")
+        slideshowExecutor.execute {
+            if (reload) slideshowDeck.reload(dir)
+            var bitmap: Bitmap? = null
+            // Skip undecodable files instead of stalling the slideshow.
+            repeat(slideshowDeck.size.coerceAtLeast(1)) {
+                if (bitmap != null) return@repeat
+                val file = slideshowDeck.next() ?: return@repeat
+                bitmap = SlideshowDeck.decode(file)
+            }
+            val decoded = bitmap
+            runOnUiThread {
+                if (decoded == null) return@runOnUiThread
+                if (generation != slideshowGeneration || !slideshowMode || isDestroyed) {
+                    decoded.recycle()
+                    return@runOnUiThread
+                }
+                showSlideshowBitmap(decoded, animate)
+            }
+        }
+    }
+
+    private fun showSlideshowBitmap(bitmap: Bitmap, animate: Boolean) {
+        val front = if (slideshowFrontIsA) slideshowBgA else slideshowBgB
+        val back = if (slideshowFrontIsA) slideshowBgB else slideshowBgA
+        front.animate().cancel()
+        back.animate().cancel()
+        if (!animate || !slideshowHasPhoto) {
+            front.setImageBitmap(bitmap)
+            front.alpha = 1f
+            back.alpha = 0f
+            back.setImageDrawable(null)
+        } else {
+            back.setImageBitmap(bitmap)
+            back.alpha = 0f
+            back.animate().alpha(1f).setDuration(SLIDESHOW_FADE_MS).start()
+            front.animate().alpha(0f).setDuration(SLIDESHOW_FADE_MS).withEndAction {
+                if (front.alpha == 0f) front.setImageDrawable(null)
+            }.start()
+            slideshowFrontIsA = !slideshowFrontIsA
+        }
+        slideshowHasPhoto = true
     }
 
     private fun buildCallLayout() = FrameLayout(this).apply {
@@ -1378,6 +1523,10 @@ class MainActivity : Activity() {
         if (dateTextView.text.toString() != dateText) {
             dateTextView.text = dateText
         }
+        if (::slideshowClockView.isInitialized) {
+            if (slideshowClockView.text.toString() != timeText) slideshowClockView.text = timeText
+            if (slideshowDateView.text.toString() != dateText) slideshowDateView.text = dateText
+        }
     }
 
     private fun scheduleAutoScrollResume() {
@@ -1496,6 +1645,10 @@ class MainActivity : Activity() {
         }
         pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
         renderSpotifyCard(st)
+        if (slideshowMode) {
+            releaseClip()
+            return
+        }
         val standbyAvatar = localAvatarAssets ?: st.avatarAssets
         val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && (localAvatarAssets != null || st.avatarAssets.hasAnyMedia)
         standbyPrimaryTitle.visibility = if (hasAvatar) View.GONE else View.VISIBLE

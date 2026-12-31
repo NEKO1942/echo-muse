@@ -98,7 +98,7 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
 
 ## 4. カスタム実装仕様
 
-本家 `9ec27fd`（SDK v0.5.0）をベースに、以下の3機能を追加しています。
+本家 `9ec27fd`（SDK v0.5.0）をベースに、以下の4機能を追加しています。
 
 ### 4.1 ローカル TTS 音声合成（Irodori-TTS on `neko`）
 - **目的**: Echo Muse の返答音声を Muse 標準音声から `neko` 上の Irodori-TTS（百合園セイア声）に差し替える。
@@ -175,6 +175,42 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
   - 再生時間（`1:23 / 3:45`、1時間以上は `h:mm:ss`）と進捗バーは 1 秒ごとにローカル補間で滑らかに更新。
   - 操作ボタンは Android 11 での絵文字化を避けるため文字記号（`|◀`, `❚❚` / `▶`, `▶|`）を使用。
 
+### 4.4 写真スライドショーモード
+- **目的**: アバター・「タップして話す」ボタン・Spotify カード・ブランド表示を隠し、写真を全画面背景として流しながら時計と日付だけを表示するシンプルな待受モード。
+- **関連ファイル**:
+  - `app/src/main/java/jp/nuits/echomuse/ui/SlideshowDeck.kt`（画像一覧・シャッフル・縮小デコード）
+  - `app/src/test/java/jp/nuits/echomuse/ui/SlideshowDeckTest.kt`
+  - `app/src/main/java/jp/nuits/echomuse/ui/MainActivity.kt`（`buildSlideshowLayout()` / `setSlideshowMode()`）
+  - `app/src/main/res/drawable/ic_slideshow.xml`（写真フレームアイコン）
+- **切り替え方法**:
+  - 待機画面上部の設定（歯車）アイコンの**すぐ左**にスライドショーアイコンを追加（座標: ブランド `40,28,244,54` / 夜間 `292,28,54,54` / スライドショー `358,28,54,54` / 設定 `424,28,54,54`）。タップで通常待機 ⇔ スライドショーを切り替え。
+  - スライドショー中は右上（`882,24,54,54`）の半透明（alpha 0.45）の同じアイコンをタップすると通常待機に戻る。
+  - モードはメモリ上のみ保持（アプリ再起動で通常待機に戻る）。
+- **表示仕様**:
+  - `standbyContainer` 内の最前面に全画面（`960×480`）の `slideshowContainer` を重ねるため、通話・セットアップ・設定画面が開いた場合はそれらが自動的に上に表示される。
+  - 背景は黒地＋2枚の `ImageView`（`CENTER_CROP`）を重ね、**15秒ごと**に **800ms** のクロスフェードで切り替える。
+  - 下部を暗くするグラデーション（透明 → `#33000000` → `#99000000`）を重ね、明るい写真でも白文字が読めるようにしている。
+  - 左下に時計（`128`、`42,268,520,150`）と日付（`26`、`48,410,500,44`）。既存の1秒ごとの時計更新で通常待機の時計と同時に更新される。
+  - 夜間モード（night dim）は既存の `dimScrimView` がスライドショーの上にも重なるため、通常待機と同じように暗くなる。
+  - スライドショー中は焼き付き防止の `StandbyMotion` を停止し、アバター動画の `MediaPlayer`（ハードウェアデコーダ）を解放する。状態更新で `renderStandby()` が呼ばれてもスライドショー中は動画を再開しない。
+  - `onPause()` で切り替えタイマーを停止し、`onResume()` で再開。`onDestroy()` でデコード用 Executor を終了。
+- **画像の読み込み仕様**:
+  - 対象拡張子: `.jpg` / `.jpeg` / `.png` / `.webp`（大文字小文字を区別しない）。
+  - シャッフルした順に1周ずつ表示し、周回の境目でも同じ写真が連続しないようにしている。読み込めないファイルは飛ばす。画像が無い場合は黒背景に時計と日付のみ表示。
+  - `BitmapFactory.Options` の `inJustDecodeBounds` ＋ `inSampleSize` で `960×480` 目安に縮小デコードし、メモリ使用量を抑える。デコードはバックグラウンドの単一スレッドで行う。
+- **画像の保存場所（Git 管理外）**:
+  - `/sdcard/Android/data/jp.nuits.echomuse/files/slideshow/`（`context.getExternalFilesDir("slideshow")`）
+  - 写真ファイルはリポジトリにコミットしないこと。
+  - 画像の追加・入れ替え（Windows PowerShell、モードに入り直すと再読込される）:
+    ```powershell
+    $adb = 'C:\echo-unlock\platform-tools\adb.exe'
+    & $adb shell mkdir -p /sdcard/Android/data/jp.nuits.echomuse/files/slideshow
+    # 入れ替える場合は先に既存画像を削除: & $adb shell rm -f /sdcard/Android/data/jp.nuits.echomuse/files/slideshow/*
+    & $adb push 'C:\Users\syout\Downloads\AmazonPhotos\.' /sdcard/Android/data/jp.nuits.echomuse/files/slideshow/
+    & $adb shell ls /sdcard/Android/data/jp.nuits.echomuse/files/slideshow | wc -l
+    ```
+  - 初回配置: `C:\Users\syout\Downloads\AmazonPhotos` の 41 枚（すべて `.jpg`）を配置済み。
+
 ---
 
 ## 5. カスタムコミット履歴（`9ec27fd..HEAD`）
@@ -191,11 +227,12 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
 | `48830f1` | `feat: display Spotify currently playing track and artwork on standby screen` |
 | `f71b6ca` | `feat: show live elapsed and total track time on Spotify standby card` |
 | `884ea6a` | `feat: add Spotify playback controls (previous, play/pause, next) to standby card` |
+| `305d86f` | `docs: add custom environment, build, ADB install, and feature specification` |
 
 ---
 
 ## 6. 今後の作業・注意点
 
 - **GitHub への push**: 上記コミット群はまだローカル `main` にのみ存在。公開／同期する場合は `git push origin main` を実行する。
-- **ユニットテスト**: 新機能追加時は必ず `.\gradlew.bat :app:testDebugUnitTest` で全件通過を確認してからインストールすること（現時点で 62 件すべて通過）。
+- **ユニットテスト**: 新機能追加時は必ず `.\gradlew.bat :app:testDebugUnitTest` で全件通過を確認してからインストールすること（スライドショー追加時点で 70 件すべて通過）。
 - **`neko` の再起動対策**: まだの場合は `ssh NEKO` で `sudo loginctl enable-linger neko` を実行しておくと、サーバー再起動後も `irodori-tts.service` が自動起動する。
