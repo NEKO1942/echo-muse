@@ -279,6 +279,11 @@ class MainActivity : Activity() {
     private lateinit var spotifyArtistView: TextView
     private lateinit var spotifyTimeView: TextView
     private lateinit var spotifyProgressFill: View
+    private lateinit var spotifyDotView: View
+    private lateinit var spotifyPrevBtn: TextView
+    private lateinit var spotifyPlayBtn: TextView
+    private lateinit var spotifyNextBtn: TextView
+    private var spotifyControlsPlaying: Boolean? = null
     private var spotifyCompactApplied: Boolean? = null
     private var spotifyArtUrl: String? = null
     private var spotifyArtBitmap: Bitmap? = null
@@ -698,42 +703,50 @@ class MainActivity : Activity() {
                 outlineProvider = roundedOutline(18f)
                 clipToOutline = true
             }
-            place(spotifyCard, 4, 160, 432, 92)
+            place(spotifyCard, 4, 146, 432, 106)
             spotifyArtView = ImageView(context).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 background = roundedBg(0x33FFFFFF, 12f)
                 outlineProvider = roundedOutline(12f)
                 clipToOutline = true
             }
-            spotifyCard.place(spotifyArtView, 12, 12, 68, 68)
-            spotifyCard.place(View(context).apply {
+            spotifyCard.place(spotifyArtView, 12, 17, 72, 72)
+            spotifyDotView = View(context).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(0xFF1DB954.toInt())
                 }
-            }, 92, 23, 8, 8)
-            spotifyTitleView = label("", 18, true).apply {
+            }
+            spotifyCard.place(spotifyDotView, 94, 18, 8, 8)
+            spotifyTitleView = label("", 17, true).apply {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
-            spotifyCard.place(spotifyTitleView, 108, 14, 310, 26)
-            spotifyArtistView = label("", 14).apply {
+            spotifyCard.place(spotifyTitleView, 110, 10, 310, 24)
+            spotifyArtistView = label("", 13).apply {
                 setTextColor(0xFFD4DDF0.toInt())
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
-            spotifyCard.place(spotifyArtistView, 92, 42, 214, 22)
+            spotifyCard.place(spotifyArtistView, 94, 35, 214, 20)
             spotifyTimeView = label("", 12).apply {
                 setTextColor(0xFFB8C6E0.toInt())
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
                 maxLines = 1
             }
-            spotifyCard.place(spotifyTimeView, 310, 42, 108, 22)
-            spotifyCard.place(View(context).apply { background = roundedBg(0x33FFFFFF, 3f) }, 92, 74, 326, 5)
+            spotifyCard.place(spotifyTimeView, 312, 35, 108, 20)
+            spotifyCard.place(View(context).apply { background = roundedBg(0x33FFFFFF, 3f) }, 94, 59, 326, 5)
             spotifyProgressFill = View(context).apply { background = roundedBg(0xFF1DB954.toInt(), 3f) }
-            spotifyCard.place(spotifyProgressFill, 92, 74, 0, 5)
+            spotifyCard.place(spotifyProgressFill, 94, 59, 0, 5)
+            // Plain text media symbols (no emoji presentation) so Android 11 renders them crisply.
+            spotifyPrevBtn = spotifyControlButton("|\u25C0", "\u524d\u306e\u66f2") { EchoMuseRuntime.spotifyPrevious() }
+            spotifyCard.place(spotifyPrevBtn, 118, 70, 72, 28)
+            spotifyPlayBtn = spotifyControlButton("\u275A\u275A", "\u518d\u751f\u30fb\u4e00\u6642\u505c\u6b62") { EchoMuseRuntime.spotifyTogglePlayPause() }
+            spotifyCard.place(spotifyPlayBtn, 215, 70, 84, 28)
+            spotifyNextBtn = spotifyControlButton("\u25B6|", "\u6b21\u306e\u66f2") { EchoMuseRuntime.spotifyNext() }
+            spotifyCard.place(spotifyNextBtn, 324, 70, 72, 28)
         }
         panel.place(clock, 35, 105, 440, 256)
         clock.pivotY = 105f
@@ -1827,7 +1840,7 @@ class MainActivity : Activity() {
 
     private fun renderSpotifyCard(st: EchoMuseUiState) {
         if (!::spotifyCard.isInitialized) return
-        val track = st.spotifyNowPlaying?.takeIf { it.isPlaying }
+        val track = st.spotifyNowPlaying
         if (track == null) {
             if (spotifyCard.visibility != View.GONE) spotifyCard.visibility = View.GONE
             if (spotifyCompactApplied != false) {
@@ -1842,10 +1855,10 @@ class MainActivity : Activity() {
         }
         if (spotifyCompactApplied != true) {
             spotifyCompactApplied = true
-            clockTextView.setTextSize(TypedValue.COMPLEX_UNIT_PX, 104f)
-            setFrame(clockTextView, height = 114)
-            dateTextView.setTextSize(TypedValue.COMPLEX_UNIT_PX, 21f)
-            setFrame(dateTextView, top = 112, height = 34)
+            clockTextView.setTextSize(TypedValue.COMPLEX_UNIT_PX, 100f)
+            setFrame(clockTextView, height = 108)
+            dateTextView.setTextSize(TypedValue.COMPLEX_UNIT_PX, 20f)
+            setFrame(dateTextView, top = 106, height = 32)
         }
         val noticeVisibility = if (st.linkConnected) View.GONE else View.VISIBLE
         if (pinnedNoticeView.visibility != noticeVisibility) pinnedNoticeView.visibility = noticeVisibility
@@ -1853,12 +1866,13 @@ class MainActivity : Activity() {
         spotifyCard.alpha = if (st.nightDimEnabled) 0.72f else 1f
         if (spotifyTitleView.text.toString() != track.trackName) spotifyTitleView.text = track.trackName
         if (spotifyArtistView.text.toString() != track.artistName) spotifyArtistView.text = track.artistName
+        updateSpotifyControls(track.isPlaying)
         applySpotifyProgress(track)
         loadSpotifyArtwork(track.artworkUrl)
     }
 
     private fun applySpotifyProgress(track: SpotifyNowPlaying) {
-        val elapsed = (System.currentTimeMillis() - track.updatedAtMs).coerceAtLeast(0L)
+        val elapsed = if (track.isPlaying) (System.currentTimeMillis() - track.updatedAtMs).coerceAtLeast(0L) else 0L
         val rawPosition = track.progressMs + elapsed
         val position = if (track.durationMs > 0L) rawPosition.coerceIn(0L, track.durationMs) else rawPosition.coerceAtLeast(0L)
         val fraction = if (track.durationMs > 0L) (position.toFloat() / track.durationMs).coerceIn(0f, 1f) else 0f
@@ -1881,8 +1895,30 @@ class MainActivity : Activity() {
 
     private fun updateSpotifyProgress() {
         if (!::spotifyCard.isInitialized || spotifyCard.visibility != View.VISIBLE) return
-        val track = EchoMuseRuntime.state.value.spotifyNowPlaying?.takeIf { it.isPlaying } ?: return
+        val track = EchoMuseRuntime.state.value.spotifyNowPlaying ?: return
         applySpotifyProgress(track)
+    }
+
+    private fun spotifyControlButton(symbol: String, description: String, action: () -> Unit) = label(symbol, 16, true).apply {
+        background = roundedBg(0x24FFFFFF, 14f)
+        gravity = Gravity.CENTER
+        isClickable = true
+        contentDescription = description
+        setOnClickListener { action() }
+    }
+
+    private fun updateSpotifyControls(playing: Boolean) {
+        if (spotifyControlsPlaying == playing) return
+        spotifyControlsPlaying = playing
+        spotifyDotView.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(if (playing) 0xFF1DB954.toInt() else 0x88FFFFFF.toInt())
+        }
+        spotifyPrevBtn.background = roundedBg(0x24FFFFFF, 14f)
+        spotifyNextBtn.background = roundedBg(0x24FFFFFF, 14f)
+        spotifyPlayBtn.text = if (playing) "\u275A\u275A" else "\u25B6"
+        spotifyPlayBtn.background = roundedBg(if (playing) 0x38FFFFFF else 0xFF1DB954.toInt(), 14f)
+        spotifyPlayBtn.setTextColor(if (playing) Color.WHITE else 0xFF072E36.toInt())
     }
 
     private fun loadSpotifyArtwork(url: String?) {

@@ -49,12 +49,17 @@ class SpotifyNowPlayingParserTest {
     }
 
     @Test
-    fun pausedTrackReturnsNull() {
+    fun pausedTrackIsReturnedWithIsPlayingFalse() {
         val body = """
             {"is_playing": false, "progress_ms": 1000, "currently_playing_type": "track",
              "item": {"name": "Song", "duration_ms": 10000, "artists": [{"name": "A"}], "album": {"images": []}}}
         """.trimIndent()
-        assertNull(parseCurrentlyPlayingJson(body, 0L))
+        val track = parseCurrentlyPlayingJson(body, 5L)!!
+        assertEquals(false, track.isPlaying)
+        assertEquals("Song", track.trackName)
+        assertEquals("A", track.artistName)
+        assertEquals(1000L, track.progressMs)
+        assertEquals(10000L, track.durationMs)
     }
 
     @Test

@@ -120,6 +120,18 @@ object EchoMuseRuntime {
         client.start()
     }
 
+    fun spotifyTogglePlayPause() {
+        spotifyClient?.togglePlayPause()
+    }
+
+    fun spotifyNext() {
+        spotifyClient?.skipNext()
+    }
+
+    fun spotifyPrevious() {
+        spotifyClient?.skipPrevious()
+    }
+
     @Synchronized
     internal fun stopSpotifyNowPlaying() {
         spotifyCollectJob?.cancel()

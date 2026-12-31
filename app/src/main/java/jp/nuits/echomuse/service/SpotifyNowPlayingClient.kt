@@ -11,6 +11,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -50,6 +55,10 @@ class SpotifyNowPlayingClient(
 
     private var accessToken: String? = null
     private var accessTokenExpiresAtMs = 0L
+    private var configStamp = Long.MIN_VALUE
+    private var configLength = -1L
+    private val wakeups = Channel<Unit>(Channel.CONFLATED)
+    private val tokenMutex = Mutex()
 
     @Synchronized
     fun start() {
@@ -75,7 +84,7 @@ class SpotifyNowPlayingClient(
                 Log.w(TAG, "poll failed: " + e.javaClass.simpleName)
                 IDLE_INTERVAL_MS
             }
-            delay(waitMs)
+            withTimeoutOrNull(waitMs) { wakeups.receive() }
         }
     }
 
@@ -97,7 +106,7 @@ class SpotifyNowPlayingClient(
             result.code == 200 -> {
                 val track = parseCurrentlyPlayingJson(result.body ?: "", System.currentTimeMillis())
                 _nowPlaying.value = track
-                if (track != null) ACTIVE_INTERVAL_MS else IDLE_INTERVAL_MS
+                if (track?.isPlaying == true) ACTIVE_INTERVAL_MS else IDLE_INTERVAL_MS
             }
             result.code == 204 -> {
                 _nowPlaying.value = null
@@ -119,9 +128,88 @@ class SpotifyNowPlayingClient(
         }
     }
 
+    /** Previous / play-pause / next. Runs on Dispatchers.IO; never blocks the caller. */
+    fun togglePlayPause() {
+        val pause = _nowPlaying.value?.isPlaying == true
+        control(if (pause) "PUT" else "PUT", if (pause) PAUSE_URL else PLAY_URL, optimisticPlaying = !pause)
+    }
+
+    fun skipNext() = control("POST", NEXT_URL, optimisticPlaying = null)
+
+    fun skipPrevious() = control("POST", PREVIOUS_URL, optimisticPlaying = null)
+
+    private fun control(method: String, url: String, optimisticPlaying: Boolean?) {
+        scope.launch {
+            try {
+                val config = readConfig() ?: return@launch
+                var token = tokenMutex.withLock { validAccessToken(config) } ?: return@launch
+                var code = sendControl(method, url, token)
+                if (code == 401) {
+                    token = tokenMutex.withLock {
+                        accessToken = null
+                        validAccessToken(config)
+                    } ?: return@launch
+                    code = sendControl(method, url, token)
+                }
+                if (code == 200 || code == 202 || code == 204) {
+                    if (optimisticPlaying != null) {
+                        val now = System.currentTimeMillis()
+                        _nowPlaying.update { cur ->
+                            if (cur == null) cur else {
+                                val elapsed = if (cur.isPlaying) (now - cur.updatedAtMs).coerceAtLeast(0L) else 0L
+                                val pos = cur.progressMs + elapsed
+                                cur.copy(
+                                    isPlaying = optimisticPlaying,
+                                    progressMs = if (cur.durationMs > 0L) pos.coerceIn(0L, cur.durationMs) else pos,
+                                    updatedAtMs = now,
+                                )
+                            }
+                        }
+                    }
+                    delay(CONTROL_REFRESH_DELAY_MS)
+                    wakeups.trySend(Unit)
+                } else {
+                    Log.w(TAG, "control " + method + " failed: HTTP " + code)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "control failed: " + e.javaClass.simpleName)
+            }
+        }
+    }
+
+    private fun sendControl(method: String, url: String, token: String): Int {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = TIMEOUT_MS
+            readTimeout = TIMEOUT_MS
+            doOutput = true
+            setFixedLengthStreamingMode(0)
+            setRequestProperty("Authorization", "Bearer " + token)
+            setRequestProperty("Content-Length", "0")
+        }
+        try {
+            return conn.responseCode
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private data class Config(val clientId: String, val refreshToken: String)
 
     private fun readConfig(): Config? {
+        val stamp = if (configFile.isFile) configFile.lastModified() else -1L
+        val length = if (configFile.isFile) configFile.length() else -1L
+        if (stamp != configStamp || length != configLength) {
+            // A new spotify_config.json was pushed (e.g. re-authorization): drop the cached token.
+            if (configStamp != Long.MIN_VALUE) {
+                accessToken = null
+                accessTokenExpiresAtMs = 0L
+            }
+            configStamp = stamp
+            configLength = length
+        }
         if (!configFile.isFile) return null
         return try {
             val json = JSONObject(configFile.readText())
@@ -186,6 +274,9 @@ class SpotifyNowPlayingClient(
                 configFile.writeText(json.toString())
                 tmp.delete()
             }
+            // Our own rotation is not an external re-authorization; keep the fresh access token.
+            configStamp = configFile.lastModified()
+            configLength = configFile.length()
         } catch (e: Exception) {
             Log.w(TAG, "could not store rotated refresh token: " + e.javaClass.simpleName)
         }
@@ -223,10 +314,16 @@ class SpotifyNowPlayingClient(
         private const val MAX_BACKOFF_MS = 10 * 60_000L
         private const val REFRESH_MARGIN_MS = 60_000L
         private const val TIMEOUT_MS = 10_000
+        private const val CONTROL_REFRESH_DELAY_MS = 350L
+        private const val PLAYER_URL = "https://api.spotify.com/v1/me/player"
+        private const val PLAY_URL = PLAYER_URL + "/play"
+        private const val PAUSE_URL = PLAYER_URL + "/pause"
+        private const val NEXT_URL = PLAYER_URL + "/next"
+        private const val PREVIOUS_URL = PLAYER_URL + "/previous"
     }
 }
 
-/** Parses GET /v1/me/player/currently-playing. Returns null when nothing is actively playing. */
+/** Parses GET /v1/me/player/currently-playing. Paused tracks are returned with isPlaying = false. */
 internal fun parseCurrentlyPlayingJson(body: String, nowMs: Long): SpotifyNowPlaying? {
     if (body.isBlank()) return null
     val root = try {
@@ -234,7 +331,7 @@ internal fun parseCurrentlyPlayingJson(body: String, nowMs: Long): SpotifyNowPla
     } catch (e: Exception) {
         return null
     }
-    if (!root.optBoolean("is_playing", false)) return null
+    val playing = root.optBoolean("is_playing", false)
     val item = root.optJSONObject("item") ?: return null
     val type = root.optString("currently_playing_type", item.optString("type", "track"))
     val name = item.optString("name").trim()
@@ -263,7 +360,7 @@ internal fun parseCurrentlyPlayingJson(body: String, nowMs: Long): SpotifyNowPla
         trackName = name,
         artistName = artist,
         artworkUrl = artwork,
-        isPlaying = true,
+        isPlaying = playing,
         progressMs = if (duration > 0L) progress.coerceAtMost(duration) else progress,
         durationMs = duration,
         updatedAtMs = nowMs,
