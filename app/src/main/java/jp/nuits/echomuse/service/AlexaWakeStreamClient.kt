@@ -10,7 +10,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Streams standby mic audio (16 kHz PCM16 mono) to the neko Alexa wake-word listener (:18892)
- * and calls [onAlexaWake] when the server reports "WAKE".
+ * and calls [onAlexaWake] when the server reports "WAKE" (「アレクサ」, local command mode)
+ * or [onSeiaWake] when it reports "WAKE_MUSE" (「セイア」, start a Muse call).
  *
  * All network I/O happens on its own threads; [offer24k] only enqueues and never blocks the
  * audio thread. Connection failures are retried with backoff and never affect Muse.
@@ -19,6 +20,7 @@ internal class AlexaWakeStreamClient(
     private val host: String = "192.168.1.5",
     private val port: Int = 18892,
     private val onAlexaWake: () -> Unit,
+    private val onSeiaWake: () -> Unit = {},
 ) {
     private val queue = ArrayBlockingQueue<ByteArray>(64)
     @Volatile private var running = false
@@ -119,13 +121,24 @@ internal class AlexaWakeStreamClient(
                 if (b == '\n'.code) {
                     val text = line.toString().trim()
                     line.setLength(0)
-                    if (text == "WAKE") {
-                        Log.i(TAG, "Alexa wake detected by neko at ${SystemClock.elapsedRealtime()}")
-                        try {
-                            onAlexaWake()
-                        } catch (e: Exception) {
-                            Log.w(TAG, "onAlexaWake failed: ${e.message}")
+                    when (parseWakeEvent(text)) {
+                        WakeStreamEvent.ALEXA -> {
+                            Log.i(TAG, "Alexa wake detected by neko at ${SystemClock.elapsedRealtime()}")
+                            try {
+                                onAlexaWake()
+                            } catch (e: Exception) {
+                                Log.w(TAG, "onAlexaWake failed: ${e.message}")
+                            }
                         }
+                        WakeStreamEvent.SEIA_MUSE -> {
+                            Log.i(TAG, "Seia wake detected by neko at ${SystemClock.elapsedRealtime()}")
+                            try {
+                                onSeiaWake()
+                            } catch (e: Exception) {
+                                Log.w(TAG, "onSeiaWake failed: ${e.message}")
+                            }
+                        }
+                        null -> Unit
                     }
                 } else if (line.length < 64) {
                     line.append(b.toChar())
@@ -143,4 +156,13 @@ internal class AlexaWakeStreamClient(
     companion object {
         private const val TAG = "AlexaWakeStream"
     }
+}
+
+internal enum class WakeStreamEvent { ALEXA, SEIA_MUSE }
+
+/** Exact line match: "WAKE_MUSE" must not be treated as the "WAKE" prefix. */
+internal fun parseWakeEvent(line: String): WakeStreamEvent? = when (line.trim()) {
+    "WAKE" -> WakeStreamEvent.ALEXA
+    "WAKE_MUSE" -> WakeStreamEvent.SEIA_MUSE
+    else -> null
 }

@@ -336,7 +336,7 @@ object EchoMuseRuntime {
 
     // ---- Two-stage local command ("アレクサ" -> listen -> "パソコンつけて" -> Wake-on-LAN on neko) ----
     private val localCommandClient = LocalVoiceCommandClient(endpoint = LocalVoiceCommandClient.LOCAL_COMMAND_ENDPOINT)
-    private val alexaWakeStream = AlexaWakeStreamClient { onAlexaWake() }
+    private val alexaWakeStream = AlexaWakeStreamClient(onAlexaWake = { onAlexaWake() }, onSeiaWake = { onSeiaWake() })
     private val localCommandLock = Any()
     @Volatile
     private var localCommandModeActive = false
@@ -899,6 +899,26 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             cancelLocalCommandMode("muse call started")
         }
         alexaWakeStream.setStreaming(false)
+    }
+
+    /** 「セイア」 detected by neko on the standby stream: start a Muse call the same way 「Hey Muse」 does. */
+    private fun onSeiaWake() {
+        val st = _state.value
+        if (isCallActive || localCommandModeActive || localCommandReplyActive ||
+            st.effectiveStage != ScreenStage.STANDBY || st.wakeTuning || !st.wakeWordEnabled ||
+            st.hardwareMicMuted
+        ) {
+            Log.i(
+                "EchoMuse",
+                "Seia wake ignored (call=$isCallActive mode=$localCommandModeActive stage=${st.effectiveStage} " +
+                    "wakeEnabled=${st.wakeWordEnabled} tuning=${st.wakeTuning} muted=${st.hardwareMicMuted})",
+            )
+            return
+        }
+        Log.i("EchoMuse", "Seia wake: starting Muse call")
+        // Same entry point as the on-device 「Hey Muse」 detector, with the current wake generation
+        // so the call uses the wake-word silence timeout and is cancelled if wake detection is disabled.
+        startVoiceCall(wakeGeneration = wakeCalls.generation)
     }
 
     private fun onAlexaWake() {
