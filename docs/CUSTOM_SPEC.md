@@ -1,0 +1,201 @@
+﻿# Echo Muse カスタム環境・実装仕様書
+
+このドキュメントは、Amazon Echo Show 5（第2世代）上で動作する `echo-muse` フォーク版の環境構成、カスタム機能仕様、ビルド・USBデバッグ（ADB）導入手順をまとめたものです。別の LLM や開発者が作業を引き継ぐ際の基準書として使用してください。
+
+---
+
+## 1. リポジトリ・運用ルール
+
+- **ローカル作業フォルダ**: `G:\Tools\echo-muse\echo-muse`
+- **リモート構成**:
+  - `origin`: `https://github.com/NEKO1942/echo-muse`（フォーク先）
+  - `upstream`: `https://github.com/nuitsjp/echo-muse.git`（本家）
+- **運用ルール**:
+  - 変更は必ずこのフォークリポジトリ上で行い、**コミット履歴を必ず残す**こと。
+  - トークン・認証情報（Spotify の `refresh_token` 等）は絶対にリポジトリにコミットしないこと。
+
+---
+
+## 2. 環境・デバイス構成
+
+### 2.1 Echo Show 5（第2世代）
+- **モデル / コードネーム**: `C76N8S` / `cronos`
+- **ADB シリアル**: `G091MK0614840ETW`
+- **OS**: LineageOS 18.1（`lineage-18.1-20261101-UNOFFICIAL-cronos`）
+- **画面解像度**: `960 × 480`（横向き固定。`MainActivity.kt` の `place()` / `label()` は `960×480` 基準の座標系）
+- **設定済み項目**:
+  - Wi-Fi Country Code: `JP`（`ro.boot.wificountrycode=JP`）
+  - 物理ミュートボタン: `gpio-privacy-button.kl`（`key 116 WAKEUP`）
+  - USB デバッグ有効、Muse アプリと BLE ペアリング済み
+- **純正ファームウェアのバックアップ保管先**: `C:\echo-unlock\backup\`（`mmcblk0.img`, `mmcblk0boot0.img`, `mmcblk0boot1.img`）
+
+### 2.2 開発用 Windows PC（`DESKTOP-3L3HQQ6`）
+- **JDK 17**: `C:\Program Files\Java\jdk-17`
+  - **重要**: PATH 上の既定 `java` は OpenJDK 25 のため、Gradle 実行時は必ず `JAVA_HOME` を JDK 17 に切り替えること。
+- **Android SDK**: `C:\android-sdk`（`platforms;android-35`, `build-tools;35.0.0`）
+  - `local.properties`（gitignore 済み）に `sdk.dir=C:/android-sdk` を記載。
+- **ADB**: `C:\echo-unlock\platform-tools\adb.exe`
+- **Python**: Python 3.11.9
+
+### 2.3 推論サーバー Ubuntu（`neko`）
+- **ハードウェア / OS**: Intel N100（4コア / AVX2）、8 GB RAM（7.5 GiB + Swap 4.0 GiB）、Ubuntu 24.04.5 LTS
+- **ネットワーク**:
+  - LAN IP: `192.168.1.5`
+  - Tailscale IP: `100.72.205.21`
+- **SSH**: Windows から `ssh NEKO`（`C:\Users\syout\.ssh\id_ed25519` による公開鍵認証設定済み）
+- **Irodori-TTS サーバー**:
+  - バイナリ: `~/irodori-tts/irodori-0.1.0-linux-x86_64/irodori-server`
+  - 参照音声（30秒）: `~/irodori-tts/seia_ref_30s.wav`
+  - systemd ユーザーサービス: `~/.config/systemd/user/irodori-tts.service`
+  - 待ち受け: `0.0.0.0:18889`（Echo Show 5 からは LAN 経由で `http://192.168.1.5:18889/v1/audio/speech` にアクセス）
+
+---
+
+## 3. ビルド・テスト・USB デバッグ導入手順
+
+PowerShell（Windows）で以下を実行します。
+
+### 3.1 ユニットテスト＆デバッグ APK ビルド
+```powershell
+$env:JAVA_HOME = 'C:\Program Files\Java\jdk-17'
+$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
+Set-Location 'G:\Tools\echo-muse\echo-muse'
+
+.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug
+```
+出力 APK: `G:\Tools\echo-muse\echo-muse\app\build\outputs\apk\debug\app-debug.apk`
+
+### 3.2 USB デバッグ（ADB）でのインストール＆起動
+```powershell
+$adb = 'C:\echo-unlock\platform-tools\adb.exe'
+
+# 接続確認（G091MK0614840ETW が device であること）
+& $adb devices
+
+# 上書きインストール＋実行時権限を自動付与
+& $adb install -r -g 'G:\Tools\echo-muse\echo-muse\app\build\outputs\apk\debug\app-debug.apk'
+
+# アプリ再起動
+& $adb shell am force-stop jp.nuits.echomuse
+& $adb shell am start -n jp.nuits.echomuse/.ui.MainActivity
+```
+
+### 3.3 よく使うデバッグコマンド
+```powershell
+$adb = 'C:\echo-unlock\platform-tools\adb.exe'
+
+# クラッシュ・TTS・Spotify 関連ログ確認
+& $adb logcat -d -s AndroidRuntime:E IrodoriTtsPlayer:V SpotifyNowPlaying:W MediaPlayer:E
+
+# アプリ専用ディレクトリの確認（デバッグビルドなので run-as が使える）
+& $adb shell run-as jp.nuits.echomuse ls -la files
+
+# 画面スクリーンショット取得
+& $adb exec-out screencap -p > C:\Users\syout\AppData\Local\Temp\echo_screen.png
+```
+
+---
+
+## 4. カスタム実装仕様
+
+本家 `9ec27fd`（SDK v0.5.0）をベースに、以下の3機能を追加しています。
+
+### 4.1 ローカル TTS 音声合成（Irodori-TTS on `neko`）
+- **目的**: Echo Muse の返答音声を Muse 標準音声から `neko` 上の Irodori-TTS（百合園セイア声）に差し替える。
+- **関連ファイル**:
+  - `app/src/main/java/jp/nuits/echomuse/audio/Sbv2TtsPlayer.kt`（本体・`SilentVoicePcmSink`・`Sbv2SentenceBuffer`）
+  - `app/src/test/java/jp/nuits/echomuse/audio/Sbv2SentenceBufferTest.kt`
+  - `app/src/main/java/jp/nuits/echomuse/service/CallCoordinator.kt`
+  - `app/src/main/java/jp/nuits/echomuse/service/EchoMuseService.kt`
+  - `app/src/main/AndroidManifest.xml`（LAN 内 HTTP 通信のため `android:usesCleartextTraffic="true"` を追加）
+- **動作仕様**:
+  - Muse 側の音声出力は `SilentVoicePcmSink` で無音化。
+  - ストリーミングで届く `TranscriptDelta` / `TranscriptDone` を `Sbv2SentenceBuffer` で文単位に分割し、`POST http://192.168.1.5:18889/v1/audio/speech` へ送信（認証トークンおよび話者 ID は `Sbv2TtsPlayer.kt` 内に定義。話者 `seia` ID: `de863f21-0f74-460b-bbf5-7aeddc113a84`）。
+  - **重要（ストリーミング WAV 対応）**: `irodori-server` が返す WAV はストリーミング形式のため、`data` チャンクサイズが `0xFFFFFFFF`（符号付き Int で `-1`）になる。`Sbv2TtsPlayer.playWav()` では `size <= 0 || size > remaining` の場合に残りバイト長を使うことで正常再生している。
+  - `isBusy()` を `shouldMuteCallMicForSound` に接続し、再生中のマイク回り込み（エコー）と無音タイムアウトを防止。
+- **`neko` 側の運用確認コマンド**:
+  ```bash
+  ssh NEKO "systemctl --user status irodori-tts.service --no-pager"
+  ```
+  - 推論設定: `backend: cpu`, `decoder: fast`（24 kHz）, `model_id: pdd-2-step`（`steps: 2`）, `threads: 4`（ウォーム時 約 1.0〜1.5 秒）。
+  - 再起動後もログインなしで自動起動させる場合は、`neko` で一度だけ `sudo loginctl enable-linger neko` を実行すること。
+
+### 4.2 カスタム 2D ドット絵アバター（百合園セイア）
+- **目的**: Muse サーバー同期アバターの代わりに、同梱した百合園セイアの 2D ドット絵アニメーションを表示する。
+- **関連ファイル**:
+  - `app/src/main/assets/avatar/`:
+    - `still.png`（静止画）
+    - `idle.mp4`（待機・聞き取り中: 3.0秒、呼吸＋まばたき）
+    - `speaking.mp4`（発話中: 1.2秒、口パク＋まばたき）
+    - `working.mp4`（思考中: 1.5秒、考え中表情＋右上の金色 `...`）
+    - `waking.mp4`（接続・起動中: 1.4秒、閉眼→半開き→開眼）
+  - `app/src/main/java/jp/nuits/echomuse/ui/LocalAvatarAssets.kt`
+  - `app/src/main/java/jp/nuits/echomuse/ui/MainActivity.kt`
+- **動画仕様（Echo Show 5 ハードウェアデコーダ互換）**:
+  - 解像度: `384 × 384`、背景色: 純白 `#FFFFFF`（白背景の円形カードに継ぎ目なく溶け込む）
+  - コーデック: H.264 Constrained Baseline / Level 3.0 / `yuv420p` / `30 fps` / `-movflags +faststart` / 無音（`-an`）
+- **動作仕様**:
+  - `LocalAvatarAssets.load(context)` が `assets/avatar/*` を `filesDir/custom_avatar_v1` に展開（ファイル未存在またはサイズ変更時のみ上書きコピー）。
+  - `MainActivity.kt` の待機画面（エラーなし時）および音声通話画面（`!videoCallEnabled` 時）でローカルアバターを優先表示。
+  - 通話フェーズに応じて動画を自動切り替え（`CONNECTING`/`WAKING_VM`→`waking`、`THINKING`→`working`、`SPEAKING`→`speaking`、`LISTENING`/`IDLE`→`idle`）。
+- **アバター差し替え方法**: `app/src/main/assets/avatar/` の5ファイルを同仕様で置き換えて再ビルド＆インストールするだけで反映される（サイズが変われば自動で再展開される）。
+
+### 4.3 Spotify 再生中表示＆リモート操作
+- **目的**: Windows やスマホなど別端末で再生中の Spotify の曲名・アーティスト・ジャケット画像・再生時間・進捗バーを待機画面に表示し、Echo Show 5 から一時停止／再生・スキップ・頭出し操作を行う。
+- **関連ファイル**:
+  - `app/src/main/java/jp/nuits/echomuse/service/SpotifyNowPlayingClient.kt`
+  - `app/src/test/java/jp/nuits/echomuse/service/SpotifyNowPlayingParserTest.kt`
+  - `app/src/main/java/jp/nuits/echomuse/service/EchoMuseUiState.kt`（`spotifyNowPlaying` 追加）
+  - `app/src/main/java/jp/nuits/echomuse/service/EchoMuseService.kt`（クライアント起動／停止と `EchoMuseRuntime` 操作口）
+  - `app/src/main/java/jp/nuits/echomuse/ui/MainActivity.kt`（待機画面カード UI）
+- **Spotify Developer App 設定**:
+  - Client ID: `de9d8cc57d08490a90b45332070e24f7`
+  - Redirect URI: `http://127.0.0.1:8888/callback`
+  - 必要スコープ: `user-read-currently-playing user-read-playback-state user-modify-playback-state`
+  - リモート操作（一時停止・再開・スキップ）には Spotify Premium が必要。
+- **認可ファイル配置仕様（Git 管理外）**:
+  - アプリ専用領域 `files/spotify_config.json` に以下の形式で配置する:
+    ```json
+    {"client_id": "de9d8cc57d08490a90b45332070e24f7", "refresh_token": "<PKCEで取得したリフレッシュトークン>"}
+    ```
+  - ADB での配置例（Windows PowerShell）:
+    ```powershell
+    Get-Content -LiteralPath 'C:\path\to\spotify_config.json' -Raw |
+      & 'C:\echo-unlock\platform-tools\adb.exe' shell run-as jp.nuits.echomuse sh -c 'cat > files/spotify_config.json'
+    ```
+  - クライアントは `spotify_config.json` の更新日時・サイズ変化を検知して自動再読込するため、配置後にアプリ再ビルドは不要。
+- **ポーリング・操作仕様**:
+  - 取得先: `GET https://api.spotify.com/v1/me/player/currently-playing`
+  - 待機中 4 秒間隔（再生なし・一時エラー時は 10 秒間隔、通話中は停止）。`204`（セッションなし）で非表示、`401` でアクセストークン再取得、`429` は `Retry-After` を尊重。
+  - 操作 API: `PUT /v1/me/player/pause`, `PUT /v1/me/player/play`, `POST /v1/me/player/next`, `POST /v1/me/player/previous`。
+  - 一時停止中（`is_playing == false` かつ `item != null`）もカードを表示したまま残し、再生時間カウントのみ停止して Echo Show 5 から再開できるようにしている。
+- **UI 仕様**:
+  - `MainActivity.kt` の `clock` コンテナ内（`x: 4, y: 146, w: 432, h: 106`）に配置しているため、`StandbyMotion` の焼き付き防止（左右入れ替え）に自動で追従する。
+  - カード表示中は時計をコンパクト化（`100` / 高さ `108`、日付 `y: 106`）し、非表示時は元レイアウトへ自動復帰。
+  - 再生時間（`1:23 / 3:45`、1時間以上は `h:mm:ss`）と進捗バーは 1 秒ごとにローカル補間で滑らかに更新。
+  - 操作ボタンは Android 11 での絵文字化を避けるため文字記号（`|◀`, `❚❚` / `▶`, `▶|`）を使用。
+
+---
+
+## 5. カスタムコミット履歴（`9ec27fd..HEAD`）
+
+| コミット | 内容 |
+|---|---|
+| `1f9e16f` | `feat: replace Echo Muse voice playback with local SBV2 TTS (neko)` |
+| `5ff9d88` | `fix: preserve 4-arg CallCoordinator constructor for unit tests` |
+| `72f0389` | `fix: align CallCoordinator secondary constructor parameter order` |
+| `65d8cc6` | `feat: switch local TTS backend to Irodori-TTS server on neko` |
+| `2c2a5f5` | `fix: support streaming WAV headers with 0xFFFFFFFF data size from irodori-server` |
+| `adafee7` | `feat: add custom Yurizono Seia 2D pixel art avatar with animated states` |
+| `5f5357b` | `chore: upgrade Seia pixel art avatar clips to 30fps with snappier timing` |
+| `48830f1` | `feat: display Spotify currently playing track and artwork on standby screen` |
+| `f71b6ca` | `feat: show live elapsed and total track time on Spotify standby card` |
+| `884ea6a` | `feat: add Spotify playback controls (previous, play/pause, next) to standby card` |
+
+---
+
+## 6. 今後の作業・注意点
+
+- **GitHub への push**: 上記コミット群はまだローカル `main` にのみ存在。公開／同期する場合は `git push origin main` を実行する。
+- **ユニットテスト**: 新機能追加時は必ず `.\gradlew.bat :app:testDebugUnitTest` で全件通過を確認してからインストールすること（現時点で 62 件すべて通過）。
+- **`neko` の再起動対策**: まだの場合は `ssh NEKO` で `sudo loginctl enable-linger neko` を実行しておくと、サーバー再起動後も `irodori-tts.service` が自動起動する。
