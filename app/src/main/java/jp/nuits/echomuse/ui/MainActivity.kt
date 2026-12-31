@@ -280,6 +280,7 @@ class MainActivity : Activity() {
 
     private lateinit var micState: TextView
     private lateinit var talk: TextView
+    private var renderedTalkAction: String? = null
     private lateinit var walk: StandbyMotion
     private lateinit var clockTextView: TextView
     private lateinit var dateTextView: TextView
@@ -866,8 +867,9 @@ class MainActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
             setOnClickListener { standbyPrimaryCard.performClick() }
         }
-        // Compact pill sized to its content, left-aligned with the clock.
-        panel.place(talk, 40, 372, WRAP_CONTENT, 48)
+        renderedTalkAction = null
+        // Icon-only circle, or an expanded pill when a status message is needed.
+        panel.place(talk, 40, 372, 54, 54)
         walk = StandbyMotion(panel, lake, shade, portrait, clock, talk,
             listOf(gear, standbySlideshowBtn, standbyNightBtn, brand))
     }
@@ -2057,17 +2059,29 @@ class MainActivity : Activity() {
         val action = when (st.errorSeverity) {
             ErrorSeverity.AUTH_REQUIRED -> getString(R.string.standby_action_repair)
             ErrorSeverity.NETWORK_WARNING -> getString(R.string.standby_action_reconnect)
-            else -> if (blocked) getString(R.string.standby_action_unmute_top) else getString(R.string.standby_action_tap_to_talk)
+            else -> if (blocked) getString(R.string.standby_action_unmute_top) else ""
         }
-        if (talk.text != action) {
+        if (renderedTalkAction != action) {
+            renderedTalkAction = action
             talk.text = action
-            talk.setPadding(20, 0, 20, 0)
-            talk.background = roundedBg(if (blocked) 0x20FFFFFF else mint, 24f)
+            talk.setCompoundDrawables(null, null, null, null)
+            talk.compoundDrawablePadding = 0
             talk.setTextColor(if (blocked) Color.WHITE else ink)
-            if (blocked || st.errorSeverity != ErrorSeverity.NONE) talk.setCompoundDrawables(null, null, null, null)
-            else {
-                talk.icon(R.drawable.ic_mic, 20, ink)
-                talk.compoundDrawablePadding = 8
+            if (action.isEmpty()) {
+                val mic = getDrawable(R.drawable.ic_mic)!!.mutate()
+                mic.setTint(ink)
+                val circle = roundedBg(mint, 27f).apply { shape = GradientDrawable.OVAL }
+                talk.background = android.graphics.drawable.LayerDrawable(arrayOf(circle, mic)).apply {
+                    setLayerInset(1, 15, 15, 15, 15)
+                }
+                talk.setPadding(0, 0, 0, 0)
+                talk.contentDescription = getString(R.string.standby_action_tap_to_talk)
+                setFrame(talk, width = 54, height = 54)
+            } else {
+                talk.background = roundedBg(if (blocked) 0x20FFFFFF else mint, 27f)
+                talk.setPadding(20, 0, 20, 0)
+                talk.contentDescription = action
+                setFrame(talk, width = WRAP_CONTENT, height = 54)
             }
         }
         if (micState.tag != muted) {
