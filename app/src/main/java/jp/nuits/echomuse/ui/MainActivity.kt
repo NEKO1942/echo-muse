@@ -297,6 +297,9 @@ class MainActivity : Activity() {
     private var clipTarget: TextureView? = null
     private var playingClip: File? = null
     private var playingAssets: AvatarAssets? = null
+    // Bundled custom avatar (Seia pixel art); overrides the Muse-synced avatar when present.
+    private var localAvatar: LocalAvatarAssets.Files? = null
+    private var localAvatarAssets: AvatarAssets? = null
     private var resumed = false
     private var callLiveSurface: Surface? = null
     private var lastLiveVideoW: Int = 0
@@ -340,6 +343,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ensureScreenUnlockedAndAwake()
+        localAvatar = LocalAvatarAssets.load(this)
+        localAvatarAssets = localAvatar?.toAvatarAssets()
 
         EchoMuseRuntime.initialize(this)
         EchoMuseService.start(this)
@@ -1369,7 +1374,11 @@ class MainActivity : Activity() {
         if (stage != ScreenStage.STANDBY || showSuspended) walk.stop()
         // Live H.264 and avatar clips share the hardware decoder, so release the clip first.
         if (stage == ScreenStage.SETUP || (stage == ScreenStage.CALL && st.videoCallEnabled)) releaseClip()
-        ensureStillBitmapLoaded(st.avatarAssets)
+        val customStill = localAvatarAssets?.takeIf {
+            (stage == ScreenStage.STANDBY && !showSuspended && st.errorSeverity == ErrorSeverity.NONE) ||
+                (stage == ScreenStage.CALL && !st.videoCallEnabled)
+        }
+        ensureStillBitmapLoaded(customStill ?: st.avatarAssets)
 
         when (stage) {
             ScreenStage.STANDBY -> if (!showSuspended) renderStandby(st) else releaseClip()
@@ -1418,7 +1427,8 @@ class MainActivity : Activity() {
             standbyNightBtn.contentDescription = if (st.nightDimEnabled) getString(R.string.cd_normal_brightness) else getString(R.string.cd_night_mode)
         }
         pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
-        val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && st.avatarAssets.hasAnyMedia
+        val standbyAvatar = localAvatarAssets ?: st.avatarAssets
+        val hasAvatar = st.errorSeverity == ErrorSeverity.NONE && (localAvatarAssets != null || st.avatarAssets.hasAnyMedia)
         standbyPrimaryTitle.visibility = if (hasAvatar) View.GONE else View.VISIBLE
         if (hasAvatar) {
             if (loadedStillBitmap != null) {
@@ -1427,7 +1437,7 @@ class MainActivity : Activity() {
             } else {
                 standbyAvatarImage.visibility = View.GONE
             }
-            showClip(standbyAvatarVideo, st.avatarAssets.idleClip, st.avatarAssets)
+            showClip(standbyAvatarVideo, standbyAvatar.idleClip, standbyAvatar)
             standbyPrimaryCard.setOnClickListener {
                 EchoMuseRuntime.startVoiceCall()
             }
@@ -1487,11 +1497,13 @@ class MainActivity : Activity() {
             lastLiveVideoH = st.liveVideoHeight
             applyAspectFitMatrix(callLiveVideoView, lastLiveVideoW, lastLiveVideoH)
         }
-        val assets = st.avatarAssets
+        val custom = if (!st.videoCallEnabled) localAvatar else null
+        val assets = if (custom != null) localAvatarAssets ?: st.avatarAssets else st.avatarAssets
         val clip = if (st.videoCallEnabled) null else when (st.callPhase) {
             CallPhase.CONNECTING, CallPhase.WAKING_VM -> assets.wakingClip
             CallPhase.THINKING -> assets.workingClip
-            else -> assets.idleClip
+            CallPhase.SPEAKING -> custom?.speakingClip ?: assets.idleClip
+            CallPhase.LISTENING, CallPhase.IDLE -> assets.idleClip
         }
         showClip(callAvatarVideo, clip, assets)
         val still = !live && loadedStillBitmap != null
