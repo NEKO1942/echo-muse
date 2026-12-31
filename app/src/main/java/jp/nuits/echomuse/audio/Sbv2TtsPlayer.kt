@@ -1,4 +1,4 @@
-package jp.nuits.echomuse.audio
+﻿package jp.nuits.echomuse.audio
 
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -253,7 +253,7 @@ internal class Sbv2TtsPlayer(
                 bitsPerSample = bb.getShort(chunkStart + 14).toInt() and 0xFFFF
             } else if (id == "data") {
                 dataOffset = chunkStart
-                dataSize = size.coerceAtMost(wav.size - chunkStart)
+                val remaining = wav.size - chunkStart; dataSize = if (size <= 0 || size > remaining) remaining else size
                 break
             }
             pos = chunkStart + size + (size and 1)
@@ -316,3 +316,4 @@ internal class Sbv2TtsPlayer(
         const val DEFAULT_VOICE_ID = "de863f21-0f74-460b-bbf5-7aeddc113a84"
     }
 }
+
