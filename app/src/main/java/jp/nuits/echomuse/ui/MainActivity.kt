@@ -2942,15 +2942,23 @@ class MainActivity : Activity() {
         place(spotifyModeArt, 42, 86, 290, 290)
         spotifyModeTitle = label("", 30, true).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.MARQUEE
+            marqueeRepeatLimit = -1
+            isHorizontalFadingEdgeEnabled = true
+            setFadingEdgeLength(12)
+            isSelected = true
         }
         place(spotifyModeTitle, 42, 381, 292, 54)
         spotifyModeArtist = label("", 19).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setTextColor(0xFFD4DDF0.toInt())
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.MARQUEE
+            marqueeRepeatLimit = -1
+            isHorizontalFadingEdgeEnabled = true
+            setFadingEdgeLength(12)
+            isSelected = true
         }
         place(spotifyModeArtist, 42, 435, 292, 32)
         lyricsScroll = LyricsScrollView(context).apply {
@@ -3030,8 +3038,10 @@ class MainActivity : Activity() {
         wordSyncToggle.visibility = if (lyricsEnabled) View.VISIBLE else View.GONE
         lyricsScroll.visibility = if (lyricsEnabled) View.VISIBLE else View.GONE
         lyricsCreditView.visibility = if (lyricsEnabled) View.VISIBLE else View.GONE
-        spotifyModeTitle.text = track?.trackName ?: getString(R.string.spotify_no_track)
-        spotifyModeArtist.text = track?.artistName.orEmpty()
+        val title = track?.trackName ?: getString(R.string.spotify_no_track)
+        val artist = track?.artistName.orEmpty()
+        if (spotifyModeTitle.text.toString() != title) spotifyModeTitle.text = title
+        if (spotifyModeArtist.text.toString() != artist) spotifyModeArtist.text = artist
         spotifyModePlay.text = if (track?.isPlaying == true) "❚❚" else "▶"
         spotifyModePlay.background = roundedBg(0xFF1DB954.toInt(), 22f)
         spotifyModePlay.setTextColor(0xFF072E36.toInt())
