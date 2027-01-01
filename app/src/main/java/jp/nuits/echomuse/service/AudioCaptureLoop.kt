@@ -2,14 +2,6 @@ package jp.nuits.echomuse.service
 
 import android.os.SystemClock
 import android.util.Log
-import jp.nuits.echomuse.customwake.CustomWakeAudioSession
-import jp.nuits.echomuse.customwake.CustomWakeModel
-import jp.nuits.echomuse.customwake.WakeEngine
-import jp.nuits.muse.audio.AndroidMic24kCapture
-import jp.nuits.muse.protocol.RealtimeVoiceCall
-import jp.nuits.muse.wakeword.PreRollFrameBuffer
-import jp.nuits.muse.wakeword.WakeWordBacklogException
-import jp.nuits.muse.wakeword.WakeWordDetector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -18,20 +10,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.File
+import jp.nuits.muse.audio.AndroidMic24kCapture
+import jp.nuits.muse.protocol.RealtimeVoiceCall
+import jp.nuits.muse.wakeword.PreRollFrameBuffer
+import jp.nuits.muse.wakeword.WakeWordBacklogException
+import jp.nuits.muse.wakeword.WakeWordDetector
 import jp.nuits.muse.wakeword.WakeSensitivity
-import java.util.Locale
+import java.io.File
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.sqrt
-
-/** Live frame telemetry emitted while the unified S3 sensitivity & test screen is open. */
-data class WakeLiveTelemetry(
-    val score: Float = 0f,
-    val micRms: Int = 0,
-    val hitCount: Int = 0,
-    val hitAtElapsedMs: Long = 0L,
-    val seq: Long = 0L,
-)
 
 /** Each detector reset also invalidates any detection still waiting to start a call. */
 internal class WakeCallGuard {
@@ -39,6 +25,7 @@ internal class WakeCallGuard {
     val generation get() = revision.get()
     fun reset() { revision.incrementAndGet() }
 
+    // Both registration and the decision to hang up run under the service's call lock.
     private var wakeCall: Long? = null
 
     fun register(call: Long, detection: Long?, enabled: Boolean): Boolean {
@@ -77,18 +64,6 @@ internal fun wakeDetectorResetAction(
     else -> WakeResetAction.NONE
 }
 
-internal fun shouldReleaseIdleDetectors(
-    willFeed: Boolean,
-    callActive: Boolean,
-    trainingActive: Boolean,
-    soundSuppressed: Boolean,
-    inCooldown: Boolean,
-    testOrCaptureConfigured: Boolean,
-): Boolean = !willFeed && (
-    callActive ||
-        (!testOrCaptureConfigured && (trainingActive || (!soundSuppressed && !inCooldown)))
-    )
-
 internal fun stepWakeTestFrame(
     test: WakeMeasurement,
     captureEndElapsedMs: Long?,
@@ -115,47 +90,24 @@ internal fun stepWakeTestFrame(
     return null
 }
 
-private fun pcm16Rms(pcmBytes: ByteArray): Int {
-    val samples = pcmBytes.size / 2
-    if (samples <= 0) return 0
-    var sum = 0.0
-    var count = 0
-    var i = 0
-    while (i + 1 < pcmBytes.size) {
-        val lo = pcmBytes[i].toInt() and 0xFF
-        val hi = pcmBytes[i + 1].toInt()
-        val sample = (hi shl 8) or lo
-        sum += sample.toDouble() * sample.toDouble()
-        count++
-        i += 8 // stride 4 samples for ultra-lightweight UI RMS
-    }
-    return if (count > 0) sqrt(sum / count).toInt() else 0
-}
-
-/**
- * Host application audio loop: reads 16/24 kHz PCM once via [AndroidMic24kCapture] and multiplexes
- * between call input ([PreRollFrameBuffer]), standard "Hey Muse" detection & live test ([WakeWordDetector]),
- * and custom wake-word capture/test/standby ([CustomWakeAudioSession]).
- */
 internal class AudioCaptureLoop(
     private val scope: CoroutineScope,
     private val _state: MutableStateFlow<EchoMuseUiState>,
     private val preRollBuffer: PreRollFrameBuffer,
     private val wakeCalls: WakeCallGuard,
-    private val wakeEngine: () -> WakeEngine,
     private val isCallActive: () -> Boolean,
     private val canListen: () -> Boolean,
     private val muteCallInput: (captureStartElapsedMs: Long, nowElapsedMs: Long) -> Boolean = { _, _ -> false },
-    private val standardLiveTestThreshold: () -> Int? = { null },
-    private val suppressLiveUntilMs: () -> Long = { 0L },
-    private val onLiveTelemetry: (WakeLiveTelemetry) -> Unit = {},
     private val onWake: (Long) -> Unit,
     private val modelFile: (String) -> File,
     private val onAlexaWake: () -> Unit,
     private val onSeiaWake: (Long) -> Unit,
+    /** Receives every 24 kHz mic frame while idle on standby, for local command detection. */
     private val onStandbyFrame: (ByteArray) -> Unit = {},
+    /** Called when standby listening is not allowed, so a partial utterance can be dropped. */
     private val onStandbyInactive: () -> Unit = {},
     private val localCommandReplyPlaying: () -> Boolean = { false },
+    /** Local command listening mode keeps receiving mic frames even though the UI shows a call-like phase. */
     private val localCommandModeActive: () -> Boolean = { false },
     private val onOverflow: () -> Unit,
 ) {
@@ -176,15 +128,19 @@ internal class AudioCaptureLoop(
                     continue
                 }
                 var record: AndroidMic24kCapture? = null
-                val engine = wakeEngine()
-                var standardDetector: WakeWordDetector? = null
+                var detector: WakeWordDetector? = null
                 var seia: WakeWordDetector? = null
                 var alexa: WakeWordDetector? = null
-                var seiaFeeding = false
-                var alexaFeeding = false
-                var customSession: CustomWakeAudioSession? = null
                 try {
-                    customSession = engine.createAudioSession()
+                    detector = WakeWordDetector()
+                    seia = WakeWordDetector(WakeSensitivity.DEFAULT, modelFile("seia.pte"))
+                    alexa = WakeWordDetector(WakeSensitivity.DEFAULT, modelFile("alexa.pte"))
+                    var alexaFeeding = false
+                    var seiaFeeding = false
+                    var diagnosticFrames = 0
+                    var diagnosticRms = 0.0
+                    var diagnosticSeia = 0f
+                    var diagnosticAlexa = 0f
                     record = AndroidMic24kCapture()
                     activeRecord = record
 
@@ -192,23 +148,8 @@ internal class AudioCaptureLoop(
                     val muteSamples = RealtimeVoiceCall.SAMPLE_RATE * 600 / 1000
                     var detectorGeneration = -1L
                     var measurement: WakeMeasurement? = null
-                    var selectedCustomModel: CustomWakeModel? = null
-                    var wasUsingCustom = false
                     var wasFeedingDetector = false
                     var wasTuning = false
-
-                    var lastStdLiveCutoff = 0
-                    var stdLiveHitCount = 0
-                    var lastStdLiveHitMs = 0L
-                    var telemetrySeq = 0L
-
-                    fun ensureStandardDetector(): WakeWordDetector =
-                        standardDetector ?: WakeWordDetector().also { standardDetector = it }
-
-                    fun closeStandardDetector() {
-                        standardDetector?.close()
-                        standardDetector = null
-                    }
 
                     while (isActive && _state.value.hasMicPermission) {
                         val generation = wakeCalls.generation
@@ -227,6 +168,7 @@ internal class AudioCaptureLoop(
                             (silentSamples + pcmBytes.size / 2).coerceAtMost(muteSamples)
                         } else 0
                         val hwMuted = silentSamples >= muteSamples
+                        // Backlog of unknown age is excluded for as long as it can still hold the sound.
                         val soundSuppressed = muteCallInput(
                             captured.earliestStartElapsedMs ?: captureStartElapsed,
                             nowElapsed,
@@ -244,327 +186,172 @@ internal class AudioCaptureLoop(
                             }
                         }
 
-                        val tapSuppressed = nowElapsed < suppressLiveUntilMs()
+                        detector.setSuppressed(soundSuppressed)
+                        seia.setSuppressed(soundSuppressed)
+                        alexa.setSuppressed(soundSuppressed)
+
                         val curState = _state.value
                         if (generation != wakeCalls.generation) continue
-
-                        val customCaptureActive = !curState.wakeDataError && curState.wakeTuning && engine.isCaptureActive
-                        if (customCaptureActive && (hwMuted || callActive)) {
-                            engine.cancelActiveCapture(IllegalStateException("Microphone unavailable"))
-                            wasFeedingDetector = false
-                        }
-                        val activeCustomCapture = customCaptureActive && !hwMuted && !callActive && !soundSuppressed
-
-                        val activeStandardTest = curState.wakeTest?.takeIf { !curState.wakeDataError && it.running }
-                        if (activeStandardTest != null && (hwMuted || callActive || soundSuppressed)) {
+                        val activeRequest = curState.wakeTest?.takeIf { it.running }
+                        if (activeRequest != null && (hwMuted || callActive || soundSuppressed)) {
                             measurement = null
                             wasFeedingDetector = false
-                            _state.update { it.finishWakeTest(activeStandardTest, activeStandardTest.copy(running = false, failed = true)) }
+                            _state.update { it.finishWakeTest(activeRequest, activeRequest.copy(running = false, failed = true)) }
                         }
-                        val standardTestRequest = if (hwMuted || callActive || soundSuppressed) null else activeStandardTest
-
+                        val request = if (hwMuted || callActive || soundSuppressed) null else activeRequest
                         val inCooldown = nowElapsed < curState.postHangupGuardUntilElapsedMs
-                        val canMonitorAudio = !curState.wakeDataError && !callActive && canListen() &&
+                        val canMonitorAudio = !callActive && canListen() &&
                             !inCooldown &&
                             !soundSuppressed &&
                             curState.wakeWordEnabled &&
                             curState.suspendedVmId == null &&
                             curState.isPaired &&
-                            curState.effectiveStage == ScreenStage.STANDBY &&
+                            (curState.effectiveStage == ScreenStage.STANDBY || localCommandModeActive()) &&
                             !hwMuted
                         val shouldDetect = !curState.wakeTuning && canMonitorAudio
-
-                        val activeCustomLiveTest = !curState.wakeDataError &&
-                            curState.wakeTuning &&
-                            !activeCustomCapture &&
-                            standardTestRequest == null &&
-                            engine.isLiveTestActive &&
-                            !hwMuted &&
-                            !callActive &&
-                            !soundSuppressed
-
-                        val stdLiveCutoff = if (!curState.wakeDataError &&
-                            curState.wakeTuning &&
-                            !activeCustomCapture &&
-                            !activeCustomLiveTest &&
-                            standardTestRequest == null &&
-                            !hwMuted &&
-                            !callActive &&
-                            !soundSuppressed
-                        ) {
-                            standardLiveTestThreshold()
-                        } else {
-                            null
-                        }
-                        val activeStandardLiveTest = stdLiveCutoff != null
-
-                        customSession.setSuppressed(soundSuppressed || (activeCustomLiveTest && tapSuppressed))
-                        standardDetector?.setSuppressed(soundSuppressed || (activeStandardLiveTest && tapSuppressed))
-
-                        val activeStandbyCustomModel = if (!curState.wakeDataError && !engine.store.loadFailed) {
-                            engine.store.library.active?.model
-                        } else {
-                            null
-                        }
-
-                        val useCustom = activeCustomCapture ||
-                            activeCustomLiveTest ||
-                            (shouldDetect && activeStandbyCustomModel != null)
-                        val willFeed = shouldDetect ||
-                            standardTestRequest != null ||
-                            activeCustomCapture ||
-                            activeCustomLiveTest ||
-                            activeStandardLiveTest
-
-                        val desiredCustomModel = if (shouldDetect && !activeCustomCapture && !activeCustomLiveTest) {
-                            activeStandbyCustomModel
-                        } else {
-                            null
-                        }
-                        val targetChanged = useCustom != wasUsingCustom || selectedCustomModel !== desiredCustomModel
-                        val thresholdPercent = standardTestRequest?.threshold
-                            ?: stdLiveCutoff
-                            ?: curState.wakeThreshold
-
-                        val action = if (willFeed && targetChanged) {
-                            WakeResetAction.COLD
-                        } else {
+                        val willFeed = shouldDetect || request != null
+                        when (
                             wakeDetectorResetAction(
                                 wasFeeding = wasFeedingDetector,
                                 willFeed = willFeed,
                                 detectorGeneration = detectorGeneration,
                                 currentGeneration = generation,
                                 previousRequest = measurement?.request,
-                                currentRequest = standardTestRequest,
+                                currentRequest = request,
                                 wasTuning = wasTuning,
                                 isTuning = curState.wakeTuning,
                             )
-                        }
-
-                        when (action) {
+                        ) {
                             WakeResetAction.COLD -> {
-                                if (useCustom) {
-                                    closeStandardDetector()
-                                    customSession.selectModel(desiredCustomModel, thresholdPercent)
-                                    customSession.reset()
-                                } else {
-                                    customSession.selectModel(null, thresholdPercent)
-                                    val std = ensureStandardDetector()
-                                    std.setSuppressed(soundSuppressed || (activeStandardLiveTest && tapSuppressed))
-                                    std.resetWithThreshold(thresholdPercent / 100f)
-                                }
-                                selectedCustomModel = desiredCustomModel
-                                wasUsingCustom = useCustom
+                                detector.resetWithThreshold((request?.threshold ?: curState.wakeThreshold) / 100f)
                                 detectorGeneration = generation
-                                measurement = standardTestRequest?.let { WakeMeasurement(it) }
-                                if (activeStandardLiveTest) {
-                                    lastStdLiveCutoff = stdLiveCutoff ?: 0
-                                    stdLiveHitCount = 0
-                                    lastStdLiveHitMs = 0L
-                                }
+                                measurement = request?.let { WakeMeasurement(it) }
                             }
                             WakeResetAction.WARM_WINDOW -> {
-                                if (useCustom) {
-                                    customSession.resetWindow(thresholdPercent)
-                                } else {
-                                    ensureStandardDetector().resetWindow(thresholdPercent / 100f)
-                                }
+                                detector.resetWindow((request?.threshold ?: curState.wakeThreshold) / 100f)
                                 detectorGeneration = generation
-                                measurement = standardTestRequest?.let { WakeMeasurement(it) }
+                                measurement = request?.let { WakeMeasurement(it) }
                             }
                             WakeResetAction.NONE -> {
-                                if (!willFeed) {
-                                    measurement = null
-                                    val testOrCaptureConfigured = engine.isSessionActive ||
-                                        standardLiveTestThreshold() != null ||
-                                        curState.wakeTest?.running == true
-                                    if (shouldReleaseIdleDetectors(
-                                            willFeed = false,
-                                            callActive = callActive,
-                                            trainingActive = curState.trainingPercent != null,
-                                            soundSuppressed = soundSuppressed,
-                                            inCooldown = inCooldown,
-                                            testOrCaptureConfigured = testOrCaptureConfigured,
-                                        )
-                                    ) {
-                                        closeStandardDetector()
-                                        customSession.selectModel(null, thresholdPercent)
-                                        selectedCustomModel = null
-                                        wasUsingCustom = false
-                                    }
-                                }
+                                if (!willFeed) measurement = null
                             }
-                        }
-                        if (!activeStandardLiveTest) {
-                            lastStdLiveCutoff = 0
                         }
                         wasFeedingDetector = willFeed
                         wasTuning = curState.wakeTuning
 
                         var woke = false
-                        var decisionScore = 0f
-                        var peakScore = 0f
                         if (willFeed) {
-                            if (useCustom) {
-                                val res = customSession.feedPcm(
-                                    nativePcm = captured.nativePcm,
-                                    nativeSampleRate = captured.nativeSampleRate,
-                                    pcm24k = pcmBytes,
-                                    captureStartElapsedMs = captureStartElapsed,
+                            val test = measurement
+                            if (test != null) {
+                                val completed = stepWakeTestFrame(
+                                    test = test,
                                     captureEndElapsedMs = captureEndElapsed,
-                                    nowElapsedMs = nowElapsed,
+                                    frameDurationMs = frameDurationMs,
+                                    resetWindow = detector::resetWindow,
+                                    onPrepared = { _state.update { it.markWakeTestReady(test.request) } },
+                                    feedAndMeasure = {
+                                        val hit = detector.feedPcm(
+                                            captured.nativePcm,
+                                            sampleRateHz = captured.nativeSampleRate,
+                                        )
+                                        hit to detector.takePeakWindowMean()
+                                    },
+                                    takePeakScore = detector::takePeakScore,
                                 )
-                                if (activeCustomLiveTest) {
-                                    val hitState = engine.liveTestHit.value
-                                    onLiveTelemetry(
-                                        WakeLiveTelemetry(
-                                            score = if (tapSuppressed) 0f else res.decisionScore,
-                                            micRms = pcm16Rms(pcmBytes),
-                                            hitCount = hitState?.count ?: 0,
-                                            hitAtElapsedMs = hitState?.timestampMs ?: 0L,
-                                            seq = ++telemetrySeq,
-                                        ),
-                                    )
-                                } else if (activeCustomCapture) {
-                                    onLiveTelemetry(
-                                        WakeLiveTelemetry(
-                                            score = 0f,
-                                            micRms = pcm16Rms(pcmBytes),
-                                            seq = ++telemetrySeq,
-                                        ),
-                                    )
-                                } else if (shouldDetect && res.detected) {
-                                    woke = true
-                                    decisionScore = res.decisionScore
-                                    peakScore = res.peakScore
+                                if (completed != null) {
+                                    _state.update { it.finishWakeTest(test.request, completed) }
                                 }
                             } else {
-                                val std = ensureStandardDetector()
-                                val test = measurement
-                                if (test != null) {
-                                    val completed = stepWakeTestFrame(
-                                        test = test,
-                                        captureEndElapsedMs = captureEndElapsed,
-                                        frameDurationMs = frameDurationMs,
-                                        resetWindow = std::resetWindow,
-                                        onPrepared = { _state.update { it.markWakeTestReady(test.request) } },
-                                        feedAndMeasure = {
-                                            val hit = std.feedPcm(captured.nativePcm, captured.nativeSampleRate)
-                                            hit to std.takePeakWindowMean()
-                                        },
-                                        takePeakScore = std::takePeakScore,
-                                    )
-                                    if (completed != null) {
-                                        _state.update { it.finishWakeTest(test.request, completed) }
-                                    }
-                                } else if (stdLiveCutoff != null) {
-                                    if (lastStdLiveCutoff != stdLiveCutoff) {
-                                        std.resetWindow(stdLiveCutoff / 100f)
-                                        lastStdLiveCutoff = stdLiveCutoff
-                                    }
-                                    val hit = std.feedPcm(captured.nativePcm, captured.nativeSampleRate)
-                                    val score = if (tapSuppressed) 0f else std.takePeakWindowMean()
-                                    if (hit && !tapSuppressed && nowElapsed - lastStdLiveHitMs >= LIVE_TEST_DEBOUNCE_MS) {
-                                        stdLiveHitCount++
-                                        lastStdLiveHitMs = nowElapsed
-                                        std.resetWindow(stdLiveCutoff / 100f)
-                                    }
-                                    onLiveTelemetry(
-                                        WakeLiveTelemetry(
-                                            score = score,
-                                            micRms = pcm16Rms(pcmBytes),
-                                            hitCount = stdLiveHitCount,
-                                            hitAtElapsedMs = lastStdLiveHitMs,
-                                            seq = ++telemetrySeq,
-                                        ),
-                                    )
-                                } else {
-                                    val hit = std.feedPcm(captured.nativePcm, captured.nativeSampleRate)
-                                    if (shouldDetect && hit) {
-                                        woke = true
-                                        decisionScore = std.takePeakWindowMean()
-                                        peakScore = std.takePeakScore()
-                                    }
+                                val hit = detector.feedPcm(
+                                    captured.nativePcm,
+                                    sampleRateHz = captured.nativeSampleRate,
+                                )
+                                if (shouldDetect) {
+                                    woke = hit
                                 }
                             }
                         }
 
+                        // Custom call model follows the same listening and tuning gates as Hey Muse.
+                        val feedSeia = shouldDetect && !localCommandModeActive() && !localCommandReplyPlaying()
+                        if (feedSeia && !seiaFeeding) seia.resetWithThreshold(personalSeiaThreshold(curState.wakeThreshold / 100f))
+                        seiaFeeding = feedSeia
+                        val seiaWoke = feedSeia && seia.feedPcm(captured.nativePcm, captured.nativeSampleRate)
+                        val seiaScore = if (seiaWoke) seia.takePeakScore() else 0f
+
+                        // Alexa remains available in standby independently of the call wake toggle.
                         val standbyListen = !callActive && canListen() && !inCooldown && !soundSuppressed &&
-                            !hwMuted && !curState.wakeTuning && curState.wakeTest?.running != true &&
+                            !hwMuted && !curState.wakeTuning && activeRequest == null &&
                             (localCommandModeActive() ||
                                 (curState.effectiveStage == ScreenStage.STANDBY && !localCommandReplyPlaying()))
-                        val feedSeia = shouldDetect && !localCommandModeActive() && !localCommandReplyPlaying()
                         val feedAlexa = standbyListen && !localCommandModeActive()
-                        if (feedSeia && !seiaFeeding) {
-                            if (seia == null) seia = runCatching { WakeWordDetector(WakeSensitivity.DEFAULT, modelFile("seia.pte")) }.getOrNull()
-                            seia?.resetWithThreshold(personalSeiaThreshold(curState.wakeThreshold / 100f))
-                        }
-                        if (feedAlexa && !alexaFeeding) {
-                            if (alexa == null) alexa = runCatching { WakeWordDetector(WakeSensitivity.DEFAULT, modelFile("alexa.pte")) }.getOrNull()
-                            alexa?.resetWithThreshold(0.65f)
-                        }
-                        if (!feedSeia && seia != null) {
-                            seia.close()
-                            seia = null
-                        }
-                        if (!feedAlexa && alexa != null) {
-                            alexa.close()
-                            alexa = null
-                        }
-                        seiaFeeding = feedSeia
+                        if (feedAlexa && !alexaFeeding) alexa.resetWithThreshold(0.65f)
                         alexaFeeding = feedAlexa
-                        val seiaWoke = feedSeia && seia?.feedPcm(captured.nativePcm, captured.nativeSampleRate) == true
-                        val alexaWoke = feedAlexa && alexa?.feedPcm(captured.nativePcm, captured.nativeSampleRate) == true
-                        try {
-                            if (standbyListen) onStandbyFrame(pcmBytes) else onStandbyInactive()
-                        } catch (e: Exception) {
-                            Log.w("EchoMuse", "Standby input hook failed: ${e.message}")
+                        val alexaWoke = feedAlexa && alexa.feedPcm(captured.nativePcm, captured.nativeSampleRate)
+                        if (jp.nuits.echomuse.BuildConfig.DEBUG && WakeWordDiagnostics.enabled) {
+                            var energy = 0.0
+                            var i = 0
+                            while (i + 1 < pcmBytes.size) {
+                                val sample = ((pcmBytes[i].toInt() and 255) or (pcmBytes[i + 1].toInt() shl 8)).toShort().toDouble()
+                                energy += sample * sample
+                                i += 2
+                            }
+                            diagnosticRms = maxOf(diagnosticRms, kotlin.math.sqrt(energy / maxOf(1, pcmBytes.size / 2)))
+                            if (feedSeia) diagnosticSeia = maxOf(diagnosticSeia, seia.takePeakWindowMean())
+                            if (feedAlexa) diagnosticAlexa = maxOf(diagnosticAlexa, alexa.takePeakWindowMean())
+                            if (++diagnosticFrames >= 50) {
+                                Log.i("WakeLive", "rmsMax=$diagnosticRms seiaPeak=$diagnosticSeia alexaPeak=$diagnosticAlexa " +
+                                    "seiaFeed=$feedSeia alexaFeed=$feedAlexa stage=${curState.effectiveStage} " +
+                                    "enabled=${curState.wakeWordEnabled} paired=${curState.isPaired} muted=$hwMuted " +
+                                    "suppressed=$soundSuppressed tuning=${curState.wakeTuning} cooldown=$inCooldown")
+                                diagnosticFrames = 0; diagnosticRms = 0.0; diagnosticSeia = 0f; diagnosticAlexa = 0f
+                            }
+                        } else {
+                            diagnosticFrames = 0; diagnosticRms = 0.0; diagnosticSeia = 0f; diagnosticAlexa = 0f
+                        }
+                        if (standbyListen) {
+                            try {
+                                onStandbyFrame(pcmBytes)
+                            } catch (e: Exception) {
+                                Log.w("EchoMuse", "Standby frame hook failed: ${e.message}")
+                            }
+                        } else {
+                            onStandbyInactive()
                         }
 
                         val cur = _state.value
                         val soundEffectInCall = callActive && soundSuppressed
-                        if (woke ||
+                        if (woke || seiaWoke ||
                             cur.wakeListeningActive != shouldDetect ||
                             cur.hardwareMicMuted != hwMuted ||
                             cur.soundEffectActive != soundEffectInCall
                         ) {
-                            if (woke) {
-                                Log.i(
-                                    "EchoMuse",
-                                    String.format(
-                                        Locale.ROOT,
-                                        "Wake triggered: score=%.3f peak=%.3f threshold=%.2f",
-                                        decisionScore,
-                                        peakScore,
-                                        curState.wakeThreshold / 100f,
-                                    ),
-                                )
-                            }
+                            val score = maxOf(if (woke) detector.takePeakScore() else 0f, seiaScore)
                             _state.update { s ->
                                 s.copy(
                                     wakeListeningActive = shouldDetect,
                                     hardwareMicMuted = hwMuted,
                                     soundEffectActive = soundEffectInCall,
-                                    lastWakeScore = if (woke && peakScore > 0f) peakScore else s.lastWakeScore,
+                                    lastWakeScore = if (score > 0f) score else s.lastWakeScore,
                                 )
                             }
                         }
 
-                        if ((woke || seiaWoke || alexaWoke) && !isCallActive()) {
-                            if (useCustom) customSession.reset() else standardDetector?.reset()
-                            seia?.resetWindow()
-                            alexa?.resetWindow()
-                            when {
-                                seiaWoke -> onSeiaWake(generation)
-                                woke -> onWake(generation)
-                                else -> onAlexaWake()
-                            }
+                        if ((woke || seiaWoke) && !isCallActive()) {
+                            detector.resetWindow()
+                            seia.resetWindow()
+                            alexa.resetWindow()
+                            if (seiaWoke) onSeiaWake(generation) else onWake(generation)
+                        } else if (alexaWoke && !isCallActive()) {
+                            detector.resetWindow()
+                            seia.resetWindow()
+                            alexa.resetWindow()
+                            onAlexaWake()
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    engine.cancelActiveCapture(e)
                     Log.w("EchoMuse", "Audio capture loop restarting after error: ${e.message}")
                     _state.update { state ->
                         val test = state.wakeTest
@@ -584,25 +371,18 @@ internal class AudioCaptureLoop(
                     } catch (_: Exception) {
                     }
                     try {
-                        customSession?.close()
-                    } catch (_: Exception) {
-                    }
-                    try { seia?.close() } catch (_: Exception) {}
-                    try { alexa?.close() } catch (_: Exception) {}
-                    try {
-                        standardDetector?.close()
+                        detector?.close()
+                        seia?.close()
+                        alexa?.close()
                     } catch (_: Exception) {
                     }
                 }
             }
         }
     }
-
-    companion object {
-        private const val LIVE_TEST_DEBOUNCE_MS = 1_400L
-    }
 }
 
+// Preserve the sensitivity setting while calibrating its default (22) for the personal model.
 private fun personalSeiaThreshold(base: Float): Float {
     val multiplier = (0.8f / 0.2f) / (0.22f / 0.78f)
     return (base * multiplier / (1f - base + base * multiplier)).coerceIn(0.01f, 0.99f)

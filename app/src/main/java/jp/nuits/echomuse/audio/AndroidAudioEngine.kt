@@ -30,20 +30,19 @@ object EarconPlayer {
 
     private val wakeChimePcm: ByteArray by lazy {
         synthesize(
-            totalDurationMs = 135,
+            totalDurationMs = 270,
             tones = listOf(
-                ToneSpec(freqHz = 523.25, durationMs = 130, startOffsetMs = 0, amplitude = 0.56, decayRate = 12.0),
+                ToneSpec(freqHz = 523.25, durationMs = 115, startOffsetMs = 0, amplitude = 0.56, decayRate = 8.0),
+                ToneSpec(freqHz = 783.99, durationMs = 185, startOffsetMs = 85, amplitude = 0.62, decayRate = 7.0),
             ),
         )
     }
 
-    /** "Speak now", kept soft so repeated turn switches do not overpower Muse's voice. */
-    private val turnChimePcm: ByteArray by lazy {
+    private val readyChimePcm: ByteArray by lazy {
         synthesize(
-            totalDurationMs = 190,
+            totalDurationMs = 135,
             tones = listOf(
-                ToneSpec(freqHz = 659.25, durationMs = 80, startOffsetMs = 0, amplitude = 0.13, decayRate = 11.0),
-                ToneSpec(freqHz = 880.00, durationMs = 110, startOffsetMs = 70, amplitude = 0.15, decayRate = 10.0),
+                ToneSpec(freqHz = 1046.50, durationMs = 130, startOffsetMs = 0, amplitude = 0.44, decayRate = 12.0),
             ),
         )
     }
@@ -59,7 +58,7 @@ object EarconPlayer {
     }
 
     fun playWakeChime() = playPcmAsync(wakeChimePcm)
-    fun playTurnChime() = playPcmAsync(turnChimePcm)
+    fun playReadyChime() = playPcmAsync(readyChimePcm)
     fun playEndChime() = playPcmAsync(endChimePcm)
 
     private fun synthesize(totalDurationMs: Int, tones: List<ToneSpec>): ByteArray {
