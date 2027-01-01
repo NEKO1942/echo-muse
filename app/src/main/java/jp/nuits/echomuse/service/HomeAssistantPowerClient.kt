@@ -115,7 +115,7 @@ class HomeAssistantPowerClient(
             _power.value = null
             return CONFIG_RECHECK_MS
         }
-        if (!shouldPoll()) return POLL_INTERVAL_MS
+        if (!shouldPoll()) return CALL_RECHECK_MS
         val info = HomePowerInfo(
             windowsW = fetchPowerWatts(config, config.windowsEntity),
             steamMachineW = fetchPowerWatts(config, config.steamMachineEntity),
@@ -191,9 +191,10 @@ class HomeAssistantPowerClient(
         private const val TAG = "EchoMusePower"
         const val CONFIG_NAME = "home_assistant_config.json"
         const val DEFAULT_BASE_URL = "http://192.168.1.5:8123"
-        private const val POLL_INTERVAL_MS = 10_000L
-        private const val RETRY_INTERVAL_MS = 30_000L
-        private const val CONFIG_RECHECK_MS = 30_000L
+        private const val POLL_INTERVAL_MS = 3_000L
+        private const val RETRY_INTERVAL_MS = 5_000L
+        private const val CONFIG_RECHECK_MS = 5_000L
+        private const val CALL_RECHECK_MS = 1_000L
         private const val TIMEOUT_MS = 5_000
     }
 }

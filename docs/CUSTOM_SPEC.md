@@ -379,7 +379,7 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
   - `app/src/main/java/jp/nuits/echomuse/ui/StandbyMotion.kt`（焼き付き防止の左右入れ替えに電力カードも追従）
 - **取得仕様**:
   - `GET http://192.168.1.5:8123/api/states/<entity_id>` を機器ごとに取得し、`Authorization: Bearer <長期アクセストークン>` を付ける。LAN 内 HTTP のため既存の `android:usesCleartextTraffic="true"` を利用する。
-  - 取得間隔: 成功時は **10 秒**ごと、失敗時は **30 秒**後に再試行。通話中はポーリングを止める。一時的な失敗では直前の正常値を保持し、一度も取得できていない場合のみ非表示。
+  - 取得間隔: 成功時は **3 秒**ごと、失敗時は **5 秒**後に再試行。通話中はポーリングを止め、1 秒ごとに再開可能か確認する。設定ファイルは未配置時に 5 秒ごとに確認する。一時的な失敗では直前の正常値を保持し、一度も取得できていない場合のみ非表示。
   - `state` が数値でない場合（`unavailable` / `unknown` 等）はその機器だけ `-- W` 表示。`unit_of_measurement` が `kW` のセンサーは W に換算する。
   - 取得結果はログタグ `EchoMusePower`（例: `power W: windows=123 steam=45 ubuntu=12 ps5=--`）で確認できる。トークンはログに出力しない。
 - **認可ファイル配置仕様（Git 管理外）**:
