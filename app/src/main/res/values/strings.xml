@@ -205,4 +205,21 @@
     <string name="setup_step3_start">Start Smart Display ▶</string>
     <string name="setup_step3_help_title">How to use</string>
     <string name="setup_step3_help_body">• Say \"Hey Muse\" or tap \"Tap to talk\" on the standby screen to start a live voice conversation.\n• Say \"Goodbye\" or tap \"End\" at the bottom right to return to the clock.</string>
+    <string name="cd_spotify_mode">Spotify mode</string>
+    <string name="cd_exit_spotify_mode">Exit Spotify mode</string>
+    <string name="cd_spotify_previous">Previous track</string>
+    <string name="cd_spotify_play_pause">Play or pause</string>
+    <string name="cd_spotify_next">Next track</string>
+    <string name="lyrics_on">Lyrics on</string>
+    <string name="lyrics_off">Lyrics off</string>
+    <string name="spotify_no_track">No track playing</string>
+    <string name="spotify_no_lyrics">Lyrics unavailable</string>
+    <string name="lyrics_loading">Loading lyrics…</string>
+    <string name="lyrics_instrumental">Instrumental track</string>
+    <string name="lyrics_rate_limited">Lyrics service rate limit reached</string>
+    <string name="lyrics_network_error">Could not connect to the lyrics service</string>
+    <string name="lyrics_search_genius">Search on Genius</string>
+    <string name="lyrics_no_browser">No browser is available</string>
+    <string name="word_sync_on">Word sync ON</string>
+    <string name="word_sync_off">Word sync OFF</string>
 </resources>

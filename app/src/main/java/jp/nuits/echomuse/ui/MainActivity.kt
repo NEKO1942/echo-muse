@@ -40,6 +40,7 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
 import android.text.style.ImageSpan
+import android.text.style.ForegroundColorSpan
 import android.text.TextWatcher
 import android.util.Log
 import android.util.TypedValue
@@ -88,6 +89,10 @@ import jp.nuits.echomuse.service.MediaAccessService
 import jp.nuits.echomuse.service.ScreenStage
 import jp.nuits.echomuse.service.HomePowerInfo
 import jp.nuits.echomuse.service.SpotifyNowPlaying
+import jp.nuits.echomuse.service.LrclibLyricsClient
+import jp.nuits.echomuse.service.LrclibResult
+import jp.nuits.echomuse.service.LyricsDbClient
+import jp.nuits.echomuse.service.LyricsDbResult
 import jp.nuits.echomuse.service.formatWatts
 import jp.nuits.echomuse.service.WeatherIcon
 import jp.nuits.echomuse.service.WeatherInfo
@@ -323,6 +328,33 @@ class MainActivity : Activity() {
     private lateinit var slideshowBgB: ImageView
     private lateinit var slideshowClockView: TextView
     private lateinit var slideshowDateView: TextView
+    private lateinit var spotifyModeContainer: FrameLayout
+    private lateinit var spotifyModeArt: ImageView
+    private lateinit var spotifyModeBackdrop: ImageView
+    private lateinit var spotifyModeTitle: TextView
+    private lateinit var spotifyModeArtist: TextView
+    private lateinit var spotifyModeTime: TextView
+    private lateinit var spotifyModeFill: View
+    private lateinit var spotifyModePlay: TextView
+    private lateinit var lyricsToggle: TextView
+    private lateinit var wordSyncToggle: TextView
+    private var wordSyncEnabled = true
+    private lateinit var lyricsScroll: ScrollView
+    private lateinit var lyricsList: LinearLayout
+    private lateinit var lyricsCreditView: TextView
+    private var lyricsMessage: String? = null
+    private var geniusFallbackTrack: SpotifyNowPlaying? = null
+    private var spotifyMode = false
+    private var spotifyModeLyricsLayout: Boolean? = null
+    private var lyricsEnabled = true
+    private var lyricsItemId: String? = null
+    private var lyricsJob: Job? = null
+    private var lyricLines = emptyList<LyricLine>()
+    private var lyricViews = emptyList<TextView>()
+    private var highlightedLyric = -2
+    private var highlightedWord = -2
+    private var completedWords = -1
+    private var hasWordTiming = false
     private var slideshowMode = false
     private var slideshowFrontIsA = true
     private var slideshowHasPhoto = false
@@ -443,13 +475,24 @@ class MainActivity : Activity() {
                 renderState(st)
             }
         }
+        uiScope.launch {
+            while (isActive) {
+                val track = EchoMuseRuntime.state.value.spotifyNowPlaying
+                if (resumed && spotifyMode && lyricsEnabled && hasWordTiming &&
+                    ::spotifyModeContainer.isInitialized && spotifyModeContainer.isShown && track != null) {
+                    val elapsed = if (track.isPlaying) (System.currentTimeMillis() - track.updatedAtMs).coerceAtLeast(0L) else 0L
+                    updateLyricHighlight((track.progressMs + elapsed).coerceIn(0L, track.durationMs.coerceAtLeast(0L)))
+                    delay(if (track.isPlaying) 50L else 250L)
+                } else delay(500L)
+            }
+        }
         clockJob = uiScope.launch {
             while (isActive) {
                 updateClockText()
                 evaluateAmbientLight()
                 refreshStandbyMotionContext()
                 updateSpotifyProgress()
-                walk.tick(standbyContainer.isShown && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE &&
+                walk.tick(!spotifyMode && standbyContainer.isShown && hasWindowFocus() && settingsOverlay.visibility != View.VISIBLE &&
                     !(slideshowMode && slideshowContainer.isShown),
                     EchoMuseRuntime.state.value.nightDimEnabled)
                 delay(1000L)
@@ -565,6 +608,10 @@ class MainActivity : Activity() {
                 }
             }
             ScreenStage.STANDBY -> {
+                if (spotifyMode) {
+                    setSpotifyMode(false)
+                    return
+                }
                 // Ignore Back on STANDBY so the resident display never leaves the screen.
                 return
             }
@@ -643,6 +690,9 @@ class MainActivity : Activity() {
         setupContainer = buildSetupLayout()
         suspendedPanel = buildSuspendedLayout()
         slideshowContainer = buildSlideshowLayout()
+        lyricsEnabled = getSharedPreferences("spotify_mode", MODE_PRIVATE).getBoolean("lyrics", true)
+        wordSyncEnabled = getSharedPreferences("spotify_mode", MODE_PRIVATE).getBoolean("word_sync", true)
+        spotifyModeContainer = buildSpotifyModeLayout()
         settingsList = buildSettingsList()
         tuning = WakeTuning()
         settingsOverlay = FrameLayout(this).apply {
@@ -661,6 +711,7 @@ class MainActivity : Activity() {
         rootFrame.addView(standbyContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(suspendedPanel, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(slideshowContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        rootFrame.addView(spotifyModeContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(callContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(setupContainer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         rootFrame.addView(settingsOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -725,6 +776,9 @@ class MainActivity : Activity() {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             maxLines = 1
         }, 36, 24, 240, 54)
+        place(roundButton(R.drawable.ic_music_note, getString(R.string.cd_spotify_mode)) {
+            setSpotifyMode(true)
+        }, 730, 24, 54, 54)
         place(roundButton(R.drawable.ic_slideshow, getString(R.string.cd_slideshow_mode)) {
             setSlideshowMode(true)
         }, 798, 24, 54, 54)
@@ -765,19 +819,23 @@ class MainActivity : Activity() {
             micState = label("", 17, true).apply { setPadding(12, 0, 0, 0) }
             addView(micState)
         }
-        panel.place(brand, 40, 28, 244, 54)
+        panel.place(brand, 40, 28, 194, 54)
         standbyNightBtn = roundButton(R.drawable.ic_moon, getString(R.string.cd_night_mode)) { toggleNightModeManually() }
-        panel.place(standbyNightBtn, 292, 28, 54, 54)
+        panel.place(standbyNightBtn, 242, 28, 54, 54)
         standbySlideshowBtn = roundButton(R.drawable.ic_slideshow, getString(R.string.cd_slideshow_mode)) {
             setSlideshowMode(!slideshowMode)
         }
-        panel.place(standbySlideshowBtn, 358, 28, 54, 54)
+        panel.place(standbySlideshowBtn, 306, 28, 54, 54)
+        val spotifyModeBtn = roundButton(R.drawable.ic_music_note, getString(R.string.cd_spotify_mode)) {
+            setSpotifyMode(true)
+        }
+        panel.place(spotifyModeBtn, 370, 28, 54, 54)
         val gear = roundButton(R.drawable.ic_gear, getString(R.string.cd_settings)) {
             walk.stop()
             renderSettings(EchoMuseRuntime.state.value)
             settingsOverlay.visibility = View.VISIBLE
         }
-        panel.place(gear, 424, 28, 54, 54)
+        panel.place(gear, 434, 28, 54, 54)
         val clock = FrameLayout(context).apply {
             clockTextView = label("", 144).apply {
                 typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
@@ -911,7 +969,7 @@ class MainActivity : Activity() {
         powerUbuntuView = powerColumn("Ubuntu", 182)
         powerPs5View = powerColumn("PS5", 273)
         walk = StandbyMotion(panel, lake, shade, portrait, clock, talk, powerCard,
-            listOf(gear, standbySlideshowBtn, standbyNightBtn, brand))
+            listOf(gear, spotifyModeBtn, standbySlideshowBtn, standbyNightBtn, brand))
     }
 
     // Full-screen photo slideshow overlay inside standbyContainer, so call / setup / settings stay on top.
@@ -981,6 +1039,9 @@ class MainActivity : Activity() {
             setSlideshowVideoMode(!slideshowVideoMode)
         }
         slideshowContainer.place(slideshowVideoBtn, 814, 24, 54, 54)
+        slideshowContainer.place(roundButton(R.drawable.ic_music_note, getString(R.string.cd_spotify_mode)) {
+            setSpotifyMode(true)
+        }, 746, 24, 54, 54)
         updateSlideshowVideoButton()
         return slideshowContainer
     }
@@ -2015,7 +2076,7 @@ class MainActivity : Activity() {
         // Idle motion rotation only runs on the normal standby screen with the bundled avatar.
         val standbyIdleRotationAllowed = stage == ScreenStage.STANDBY &&
             st.suspendedVmId == null &&
-            !slideshowMode &&
+            !slideshowMode && !spotifyMode &&
             localAvatar != null &&
             st.errorSeverity == ErrorSeverity.NONE
         if (!standbyIdleRotationAllowed) stopIdleRotation()
@@ -2059,6 +2120,8 @@ class MainActivity : Activity() {
 
         val showSuspended = stage == ScreenStage.STANDBY && st.suspendedVmId != null
         val showSlideshow = stage == ScreenStage.STANDBY && slideshowMode
+        spotifyModeContainer.visibility = if (stage == ScreenStage.STANDBY && spotifyMode) View.VISIBLE else View.GONE
+        if (stage == ScreenStage.STANDBY && spotifyMode) renderSpotifyMode(st.spotifyNowPlaying)
         suspendedPanel.visibility = if (showSuspended) View.VISIBLE else View.GONE
         standbyContainer.visibility = if (stage == ScreenStage.STANDBY && !showSuspended) View.VISIBLE else View.GONE
         slideshowContainer.visibility = if (showSlideshow) View.VISIBLE else View.GONE
@@ -2140,7 +2203,7 @@ class MainActivity : Activity() {
         pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
         renderSpotifyCard(st)
         renderPowerCard(st)
-        if (slideshowMode) {
+        if (slideshowMode || spotifyMode) {
             releaseClip()
             return
         }
@@ -2836,6 +2899,334 @@ class MainActivity : Activity() {
         setPower(powerPs5View, power.ps5W)
     }
 
+    private fun buildSpotifyModeLayout(): FrameLayout = FrameLayout(this).apply {
+        visibility = View.GONE
+        setBackgroundColor(0xFF101820.toInt())
+        isClickable = true
+        spotifyModeBackdrop = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            alpha = 0.18f
+        }
+        addView(spotifyModeBackdrop, MATCH_PARENT, MATCH_PARENT)
+        addView(View(context).apply { setBackgroundColor(0x660C1420) }, MATCH_PARENT, MATCH_PARENT)
+        place(label("Spotify", 26, true).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setTextColor(0xFF1DB954.toInt())
+        }, 40, 20, 240, 48)
+        lyricsToggle = label("", 17, true).apply {
+            gravity = Gravity.CENTER
+            setOnClickListener {
+                lyricsEnabled = !lyricsEnabled
+                lyricsJob?.cancel()
+                lyricsItemId = null
+                getSharedPreferences("spotify_mode", MODE_PRIVATE).edit().putBoolean("lyrics", lyricsEnabled).apply()
+                renderSpotifyMode(EchoMuseRuntime.state.value.spotifyNowPlaying)
+            }
+        }
+        place(lyricsToggle, 700, 20, 150, 50)
+        wordSyncToggle = label("", 16, true).apply {
+            gravity = Gravity.CENTER
+            setOnClickListener {
+                wordSyncEnabled = !wordSyncEnabled
+                lyricsJob?.cancel()
+                lyricsItemId = null
+                getSharedPreferences("spotify_mode", MODE_PRIVATE).edit().putBoolean("word_sync", wordSyncEnabled).apply()
+                renderSpotifyMode(EchoMuseRuntime.state.value.spotifyNowPlaying)
+            }
+        }
+        place(wordSyncToggle, 500, 20, 180, 50)
+        place(roundButton(R.drawable.ic_close, getString(R.string.cd_exit_spotify_mode)) {
+            setSpotifyMode(false)
+        }.apply { text = ""; contentDescription = getString(R.string.cd_exit_spotify_mode) }, 882, 20, 54, 54)
+        spotifyModeArt = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = roundedBg(0x33FFFFFF, 16f)
+            outlineProvider = roundedOutline(16f)
+            clipToOutline = true
+            setImageBitmap(spotifyArtBitmap)
+        }
+        place(spotifyModeArt, 42, 86, 290, 290)
+        spotifyModeTitle = label("", 30, true).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        place(spotifyModeTitle, 42, 381, 292, 54)
+        spotifyModeArtist = label("", 19).apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setTextColor(0xFFD4DDF0.toInt())
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        place(spotifyModeArtist, 42, 435, 292, 32)
+        lyricsScroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+            background = roundedBg(0x22000000, 16f)
+        }
+        lyricsList = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 14, 24, 14)
+        }
+        lyricsScroll.addView(lyricsList)
+        place(lyricsScroll, 372, 86, 552, 274)
+        lyricsCreditView = label("", 12).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(0xFFB8C6E0.toInt())
+        }
+        place(lyricsCreditView, 380, 361, 536, 23)
+        place(View(context).apply { background = roundedBg(0x55FFFFFF, 4f) }, 388, 389, 520, 6)
+        spotifyModeFill = View(context).apply { background = roundedBg(0xFF1DB954.toInt(), 4f) }
+        place(spotifyModeFill, 388, 389, 0, 6)
+        spotifyModeTime = label("", 16).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+        place(spotifyModeTime, 388, 400, 520, 25)
+        place(spotifyControlButton("|◀", getString(R.string.cd_spotify_previous)) {
+            EchoMuseRuntime.spotifyPrevious()
+        }, 494, 431, 88, 42)
+        spotifyModePlay = spotifyControlButton("▶", getString(R.string.cd_spotify_play_pause)) {
+            EchoMuseRuntime.spotifyTogglePlayPause()
+        }
+        place(spotifyModePlay, 606, 427, 92, 48)
+        place(spotifyControlButton("▶|", getString(R.string.cd_spotify_next)) {
+            EchoMuseRuntime.spotifyNext()
+        }, 722, 431, 88, 42)
+    }
+
+    private fun setSpotifyMode(enabled: Boolean) {
+        if (!::spotifyModeContainer.isInitialized || spotifyMode == enabled) return
+        if (enabled && slideshowMode) setSlideshowMode(false)
+        spotifyMode = enabled
+        walk.stop()
+        if (!enabled) {
+            lyricsJob?.cancel()
+            lyricsItemId = null
+            lyricLines = emptyList()
+            lyricViews = emptyList()
+            highlightedLyric = -2
+            lyricsList.removeAllViews()
+        }
+        renderState(EchoMuseRuntime.state.value)
+    }
+
+    private fun renderSpotifyMode(track: SpotifyNowPlaying?) {
+        if (!::spotifyModeContainer.isInitialized) return
+        if (spotifyModeLyricsLayout != lyricsEnabled) {
+            spotifyModeLyricsLayout = lyricsEnabled
+            setFrame(spotifyModeArt, top = if (lyricsEnabled) 86 else 78,
+                width = if (lyricsEnabled) 290 else 320, height = if (lyricsEnabled) 290 else 320)
+            spotifyModeTitle.translationX = if (lyricsEnabled) 0f else 346f
+            spotifyModeArtist.translationX = if (lyricsEnabled) 0f else 346f
+            setFrame(spotifyModeTitle, top = if (lyricsEnabled) 381 else 120,
+                width = if (lyricsEnabled) 292 else 520, height = if (lyricsEnabled) 54 else 90)
+            setFrame(spotifyModeArtist, top = if (lyricsEnabled) 435 else 212,
+                width = if (lyricsEnabled) 292 else 520, height = if (lyricsEnabled) 32 else 44)
+            spotifyModeTitle.setTextSize(TypedValue.COMPLEX_UNIT_PX, if (lyricsEnabled) 30f else 38f)
+        }
+        val toggleText = getString(if (lyricsEnabled) R.string.lyrics_on else R.string.lyrics_off)
+        if (lyricsToggle.text.toString() != toggleText) lyricsToggle.text = toggleText
+        lyricsToggle.background = roundedBg(if (lyricsEnabled) 0x5530B85A else 0x33FFFFFF, 20f)
+        val wordLabel = getString(if (wordSyncEnabled) R.string.word_sync_on else R.string.word_sync_off)
+        if (wordSyncToggle.text.toString() != wordLabel) {
+            wordSyncToggle.text = wordLabel
+            wordSyncToggle.background = roundedBg(if (wordSyncEnabled) 0x5530B85A else 0x33FFFFFF, 20f)
+        }
+        wordSyncToggle.visibility = if (lyricsEnabled) View.VISIBLE else View.GONE
+        lyricsScroll.visibility = if (lyricsEnabled) View.VISIBLE else View.GONE
+        lyricsCreditView.visibility = if (lyricsEnabled) View.VISIBLE else View.GONE
+        spotifyModeTitle.text = track?.trackName ?: getString(R.string.spotify_no_track)
+        spotifyModeArtist.text = track?.artistName.orEmpty()
+        spotifyModePlay.text = if (track?.isPlaying == true) "❚❚" else "▶"
+        spotifyModePlay.background = roundedBg(0xFF1DB954.toInt(), 22f)
+        spotifyModePlay.setTextColor(0xFF072E36.toInt())
+        val position = if (track == null) 0L else {
+            val elapsed = if (track.isPlaying) (System.currentTimeMillis() - track.updatedAtMs).coerceAtLeast(0L) else 0L
+            (track.progressMs + elapsed).coerceIn(0L, track.durationMs.coerceAtLeast(0L))
+        }
+        val fraction = if (track != null && track.durationMs > 0) position.toFloat() / track.durationMs else 0f
+        setFrame(spotifyModeFill, width = (520 * fraction).toInt())
+        spotifyModeTime.text = if (track != null && track.durationMs > 0) {
+            formatTrackTime(position) + " / " + formatTrackTime(track.durationMs)
+        } else ""
+        if (track?.artworkUrl == spotifyArtUrl && spotifyArtBitmap != null && spotifyModeArt.drawable == null) {
+            spotifyModeArt.setImageBitmap(spotifyArtBitmap)
+            spotifyModeBackdrop.setImageBitmap(spotifyArtBitmap)
+        }
+        loadSpotifyArtwork(track?.artworkUrl)
+        val id = track?.itemId?.takeIf { it.matches(Regex("[A-Za-z0-9]{1,64}")) }
+        val requestKey = track?.let { it.itemId ?: "${it.trackName}|${it.artistName}|${it.durationMs}" } ?: ""
+        if (lyricsEnabled && requestKey != lyricsItemId) {
+            lyricsJob?.cancel()
+            lyricsItemId = requestKey
+            lyricLines = emptyList()
+            lyricViews = emptyList()
+            highlightedLyric = -2
+            lyricsCreditView.text = ""
+            geniusFallbackTrack = null
+            lyricsMessage = getString(if (track == null) R.string.spotify_no_lyrics else R.string.lyrics_loading)
+            showLyricLines()
+            if (track != null) {
+                val preferWordSync = wordSyncEnabled
+                lyricsJob = uiScope.launch {
+                    val result = withContext(Dispatchers.IO) { LrclibLyricsClient.find(track) }
+                    if (lyricsItemId != requestKey) return@launch
+                    if (result is LrclibResult.Found && preferWordSync) {
+                        setLrclibLyrics(result)
+                        showLyricLines()
+                        updateLyricHighlight(position)
+                    }
+                    val dbResult = if (result == LrclibResult.NotFound ||
+                        (preferWordSync && result is LrclibResult.Found)) {
+                        withContext(Dispatchers.IO) { LyricsDbClient.find(track) }
+                    } else null
+                    if (lyricsItemId != requestKey) return@launch
+                    if (result is LrclibResult.Found && preferWordSync &&
+                        (dbResult !is LyricsDbResult.Found || dbResult.lines.none { it.words.size > 1 })) return@launch
+                    val localLines = if (result !is LrclibResult.Found && dbResult !is LyricsDbResult.Found && id != null) {
+                        withContext(Dispatchers.IO) {
+                            try {
+                                val file = getExternalFilesDir("lyrics")?.resolve(id + ".lrc")
+                                if (file != null && file.isFile && file.length() <= 256_000)
+                                    parseSpotifyLyrics(file.readText(Charsets.UTF_8))
+                                else emptyList()
+                            } catch (_: Exception) { emptyList() }
+                        }
+                    } else emptyList()
+                    if (lyricsItemId != requestKey) return@launch
+                    lyricsMessage = null
+                    val useWordTiming = preferWordSync && dbResult is LyricsDbResult.Found &&
+                        dbResult.lines.any { it.words.size > 1 }
+                    if (result is LrclibResult.Found && !useWordTiming) {
+                        setLrclibLyrics(result)
+                    } else if (dbResult is LyricsDbResult.Found) {
+                        lyricLines = if (dbResult.lines.isNotEmpty()) dbResult.lines.map { line ->
+                            val words = line.words.map { LyricWord(it.startMs, it.lengthMs, it.text) }
+                            LyricLine(words.minOf { it.startMs }, words.joinToString("") { it.text }, words)
+                        } else dbResult.plain.orEmpty().lineSequence().filter { it.isNotBlank() }
+                            .map { LyricLine(null, it.trim()) }.toList()
+                        lyricsCreditView.text = "LyricsDB"
+                        lyricsCreditView.contentDescription = lyricsCreditView.text
+                    } else if (localLines.isNotEmpty()) {
+                        lyricLines = localLines
+                    } else {
+                        if (result == LrclibResult.NotFound && dbResult == LyricsDbResult.NotFound) geniusFallbackTrack = track
+                        lyricsMessage = getString(when {
+                            dbResult == LyricsDbResult.RateLimited -> R.string.lyrics_rate_limited
+                            dbResult == LyricsDbResult.NetworkError -> R.string.lyrics_network_error
+                            else -> when (result) {
+                            LrclibResult.Instrumental -> R.string.lyrics_instrumental
+                            LrclibResult.RateLimited -> R.string.lyrics_rate_limited
+                            LrclibResult.NetworkError -> R.string.lyrics_network_error
+                            else -> R.string.spotify_no_lyrics
+                            }
+                        })
+                    }
+                    showLyricLines()
+                    updateLyricHighlight(position)
+                }
+            }
+        }
+        if (lyricsEnabled) updateLyricHighlight(position)
+    }
+
+    private fun setLrclibLyrics(result: LrclibResult.Found) {
+        val synced = result.synced?.let(::parseSpotifyLyrics).orEmpty()
+        lyricLines = synced.ifEmpty {
+            result.plain.orEmpty().lineSequence().filter { it.isNotBlank() }
+                .map { LyricLine(null, it.trim()) }.toList()
+        }
+        lyricsCreditView.text = "LRCLIB"
+        lyricsCreditView.contentDescription = lyricsCreditView.text
+    }
+
+    private fun showLyricLines() {
+        lyricsList.removeAllViews()
+        highlightedLyric = -2
+        highlightedWord = -2
+        completedWords = -1
+        hasWordTiming = lyricLines.any { it.words.isNotEmpty() }
+        if (lyricLines.isEmpty()) {
+            lyricsList.addView(label(lyricsMessage ?: getString(R.string.spotify_no_lyrics), 20).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setTextColor(0xFFB8C6E0.toInt())
+            }, LinearLayout.LayoutParams(MATCH_PARENT, 60))
+            lyricViews = emptyList()
+            geniusFallbackTrack?.let { track ->
+                lyricsList.addView(spotifyControlButton(
+                    getString(R.string.lyrics_search_genius),
+                    getString(R.string.lyrics_search_genius)
+                ) { openGeniusSearch(track) }, LinearLayout.LayoutParams(MATCH_PARENT, 48))
+            }
+        } else {
+            lyricViews = lyricLines.map { line ->
+                label(line.text.ifEmpty { " " }, 24, true).apply {
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                    setPadding(0, 8, 0, 8)
+                    setTextColor(0xFFB8C6E0.toInt())
+                }.also { lyricsList.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
+            }
+        }
+        lyricsScroll.scrollTo(0, 0)
+    }
+
+    private fun openGeniusSearch(track: SpotifyNowPlaying) {
+        val uri = Uri.Builder().scheme("https").authority("genius.com").path("search")
+            .appendQueryParameter("q", "${track.trackName} ${track.primaryArtist ?: track.artistName}")
+            .build()
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.lyrics_no_browser, Toast.LENGTH_LONG).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(this, R.string.lyrics_no_browser, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun updateLyricHighlight(position: Long) {
+        if (lyricViews.isEmpty()) return
+        val index = activeLyricIndex(lyricLines, position)
+        if (index != highlightedLyric) {
+            val previous = highlightedLyric
+            if (previous in lyricViews.indices) {
+                lyricViews[previous].text = lyricLines[previous].text
+                lyricViews[previous].setTextColor(0xFFB8C6E0.toInt())
+            }
+            highlightedLyric = index
+            highlightedWord = -2
+            completedWords = -1
+            if (index >= 0) {
+                val view = lyricViews[index]
+                view.setTextColor(if (lyricLines[index].words.isEmpty()) 0xFF1ED760.toInt() else 0xFFB8C6E0.toInt())
+                lyricsScroll.smoothScrollTo(0, (view.top - lyricsScroll.height / 3).coerceAtLeast(0))
+            }
+        }
+        if (index < 0) return
+        val line = lyricLines[index]
+        if (line.words.isEmpty()) return
+        val active = line.words.indexOfLast { word ->
+            word.startMs <= position && (word.lengthMs == 0L || position < word.startMs + word.lengthMs)
+        }
+        val completed = line.words.count { it.startMs + it.lengthMs <= position }
+        if (active == highlightedWord && completed == completedWords) return
+        highlightedWord = active
+        completedWords = completed
+        val styled = SpannableStringBuilder(line.text)
+        var offset = 0
+        line.words.forEachIndexed { i, word ->
+            val end = offset + word.text.length
+            if (end <= styled.length && end > offset) {
+                val color = when {
+                    i == active -> 0xFF1ED760.toInt()
+                    word.startMs + word.lengthMs <= position -> 0xFFFFFFFF.toInt()
+                    else -> 0xFFB8C6E0.toInt()
+                }
+                styled.setSpan(ForegroundColorSpan(color), offset, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            offset = end
+        }
+        lyricViews[index].text = styled
+    }
+
     private fun renderSpotifyCard(st: EchoMuseUiState) {
         if (!::spotifyCard.isInitialized) return
         val track = st.spotifyNowPlaying
@@ -2869,6 +3260,7 @@ class MainActivity : Activity() {
         updateSpotifyControls(track.isPlaying)
         applySpotifyProgress(track)
         loadSpotifyArtwork(track.artworkUrl)
+        if (spotifyMode) renderSpotifyMode(track)
     }
 
     private fun applySpotifyProgress(track: SpotifyNowPlaying) {
@@ -2894,6 +3286,9 @@ class MainActivity : Activity() {
     }
 
     private fun updateSpotifyProgress() {
+        if (spotifyMode && ::spotifyModeContainer.isInitialized && spotifyModeContainer.isShown) {
+            renderSpotifyMode(EchoMuseRuntime.state.value.spotifyNowPlaying)
+        }
         if (!::spotifyCard.isInitialized || spotifyCard.visibility != View.VISIBLE) return
         val track = EchoMuseRuntime.state.value.spotifyNowPlaying ?: return
         applySpotifyProgress(track)
@@ -2929,6 +3324,10 @@ class MainActivity : Activity() {
         spotifyArtUrl = url
         spotifyArtBitmap = null
         spotifyArtView.setImageDrawable(null)
+        if (::spotifyModeArt.isInitialized) {
+            spotifyModeArt.setImageDrawable(null)
+            spotifyModeBackdrop.setImageDrawable(null)
+        }
         if (url.isNullOrBlank()) return
         spotifyArtExecutor.execute {
             val bitmap = try {
@@ -2949,6 +3348,10 @@ class MainActivity : Activity() {
                 if (bitmap != null) {
                     spotifyArtBitmap = bitmap
                     spotifyArtView.setImageBitmap(bitmap)
+                    if (::spotifyModeArt.isInitialized) {
+                        spotifyModeArt.setImageBitmap(bitmap)
+                        spotifyModeBackdrop.setImageBitmap(bitmap)
+                    }
                 } else {
                     // Allow a retry on the next render.
                     spotifyArtUrl = null

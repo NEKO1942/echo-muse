@@ -35,6 +35,9 @@ data class SpotifyNowPlaying(
     val progressMs: Long,
     val durationMs: Long,
     val updatedAtMs: Long,
+    val itemId: String? = null,
+    val primaryArtist: String? = null,
+    val albumName: String? = null,
 )
 
 /**
@@ -364,6 +367,10 @@ internal fun parseCurrentlyPlayingJson(body: String, nowMs: Long): SpotifyNowPla
         progressMs = if (duration > 0L) progress.coerceAtMost(duration) else progress,
         durationMs = duration,
         updatedAtMs = nowMs,
+        itemId = item.optString("id").takeIf { it.isNotBlank() },
+        primaryArtist = if (type == "track") item.optJSONArray("artists")?.optJSONObject(0)
+            ?.optString("name")?.takeIf { it.isNotBlank() } else null,
+        albumName = item.optJSONObject("album")?.optString("name")?.takeIf { it.isNotBlank() },
     )
 }
 

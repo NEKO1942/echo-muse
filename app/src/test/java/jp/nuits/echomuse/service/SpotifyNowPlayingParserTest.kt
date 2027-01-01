@@ -7,6 +7,12 @@ import org.junit.Test
 
 class SpotifyNowPlayingParserTest {
     @Test
+    fun readsItemIdForLocalLyrics() {
+        val body = """{"currently_playing_type":"track","item":{"id":"abc123","name":"Song"}}"""
+        assertEquals("abc123", parseCurrentlyPlayingJson(body, 0L)?.itemId)
+    }
+
+    @Test
     fun playingTrackJoinsArtistsAndPicksImageClosestTo300() {
         val body = """
             {
