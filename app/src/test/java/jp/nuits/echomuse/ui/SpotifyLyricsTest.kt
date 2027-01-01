@@ -25,4 +25,11 @@ class SpotifyLyricsTest {
         assertEquals(listOf(LyricLine(null, "First line"), LyricLine(null, "Second line")), lines)
         assertEquals(-1, activeLyricIndex(lines, 1000))
     }
+    @Test fun wordSweepProgressIsClampedAndHandlesInstantWords() {
+        val word = LyricWord(1000, 400, "word")
+        assertEquals(0f, lyricWordProgress(word, 900), 0.001f)
+        assertEquals(0.5f, lyricWordProgress(word, 1200), 0.001f)
+        assertEquals(1f, lyricWordProgress(word, 1500), 0.001f)
+        assertEquals(1f, lyricWordProgress(LyricWord(1000, 0, "word"), 1000), 0.001f)
+    }
 }

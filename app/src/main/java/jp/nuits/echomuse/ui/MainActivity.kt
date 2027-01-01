@@ -40,7 +40,6 @@ import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
 import android.text.style.ImageSpan
-import android.text.style.ForegroundColorSpan
 import android.text.TextWatcher
 import android.util.Log
 import android.util.TypedValue
@@ -349,8 +348,6 @@ class MainActivity : Activity() {
     private var lyricLines = emptyList<LyricLine>()
     private var lyricViews = emptyList<TextView>()
     private var highlightedLyric = -2
-    private var highlightedWord = -2
-    private var completedWords = -1
     private var hasWordTiming = false
     private var slideshowMode = false
     private var slideshowFrontIsA = true
@@ -479,7 +476,7 @@ class MainActivity : Activity() {
                     ::spotifyModeContainer.isInitialized && spotifyModeContainer.isShown && track != null) {
                     val elapsed = if (track.isPlaying) (System.currentTimeMillis() - track.updatedAtMs).coerceAtLeast(0L) else 0L
                     updateLyricHighlight((track.progressMs + elapsed).coerceIn(0L, track.durationMs.coerceAtLeast(0L)))
-                    delay(if (track.isPlaying) 50L else 250L)
+                    delay(if (track.isPlaying) 16L else 250L)
                 } else delay(500L)
             }
         }
@@ -3089,8 +3086,6 @@ class MainActivity : Activity() {
     private fun showLyricLines() {
         lyricsList.removeAllViews()
         highlightedLyric = -2
-        highlightedWord = -2
-        completedWords = -1
         hasWordTiming = lyricLines.any { it.words.isNotEmpty() }
         if (lyricLines.isEmpty()) {
             lyricsList.addView(label(lyricsMessage ?: getString(R.string.spotify_no_lyrics), 20).apply {
@@ -3101,7 +3096,11 @@ class MainActivity : Activity() {
 
         } else {
             lyricViews = lyricLines.map { line ->
-                label(line.text.ifEmpty { " " }, 28, true).apply {
+                LyricSweepTextView(this).apply {
+                    text = line.text.ifEmpty { " " }
+                    setTextSize(TypedValue.COMPLEX_UNIT_PX, 28f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    includeFontPadding = false
                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
                     setPadding(0, 10, 0, 10)
                     setTextColor(if (line.timeMs == null) 0xFFCCCCCC.toInt() else 0xFF777777.toInt())
@@ -3117,43 +3116,20 @@ class MainActivity : Activity() {
         if (index != highlightedLyric) {
             val previous = highlightedLyric
             if (previous in lyricViews.indices) {
-                lyricViews[previous].text = lyricLines[previous].text
+                (lyricViews[previous] as? LyricSweepTextView)?.clearSweep()
                 lyricViews[previous].setTextColor(0xFF777777.toInt())
             }
             highlightedLyric = index
-            highlightedWord = -2
-            completedWords = -1
             if (index >= 0) {
                 val view = lyricViews[index]
-                view.setTextColor(Color.WHITE)
+                view.setTextColor(if (lyricLines[index].words.isEmpty()) Color.WHITE else 0xFFAAAAAA.toInt())
                 lyricsScroll.smoothScrollTo(0, (view.top - lyricsScroll.height / 3).coerceAtLeast(0))
             }
         }
         if (index < 0) return
         val line = lyricLines[index]
         if (line.words.isEmpty()) return
-        val active = line.words.indexOfLast { word ->
-            word.startMs <= position && (word.lengthMs == 0L || position < word.startMs + word.lengthMs)
-        }
-        val completed = line.words.count { it.startMs + it.lengthMs <= position }
-        if (active == highlightedWord && completed == completedWords) return
-        highlightedWord = active
-        completedWords = completed
-        val styled = SpannableStringBuilder(line.text)
-        var offset = 0
-        line.words.forEachIndexed { i, word ->
-            val end = offset + word.text.length
-            if (end <= styled.length && end > offset) {
-                val color = when {
-                    i == active -> 0xFFE2CBE3.toInt()
-                    word.startMs + word.lengthMs <= position -> 0xFFFFFFFF.toInt()
-                    else -> 0xFFAAAAAA.toInt()
-                }
-                styled.setSpan(ForegroundColorSpan(color), offset, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            }
-            offset = end
-        }
-        lyricViews[index].text = styled
+        (lyricViews[index] as? LyricSweepTextView)?.setSweep(line.words, position)
     }
 
     private fun renderSpotifyCard(st: EchoMuseUiState) {
