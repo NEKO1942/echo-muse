@@ -29,6 +29,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -310,6 +311,7 @@ object EchoMuseRuntime {
 
     private val soundEchoGuard = PlaybackEchoGuard(SOUND_ECHO_TAIL_MS)
     private val sbv2TtsPlayer = Sbv2TtsPlayer()
+    private val proactiveReplies = ProactiveReplyGate()
 
     @Volatile
     private var currentCall: RealtimeCall? = null
@@ -1045,7 +1047,12 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         }
     }
 
-    fun startVoiceCall(threadId: String? = null, wakeGeneration: Long? = null): Boolean {
+    fun startVoiceCall(
+        threadId: String? = null,
+        wakeGeneration: Long? = null,
+        proactiveReply: String? = null,
+        proactiveChatName: String? = null,
+    ): Boolean {
         if (localCommandModeActive) cancelLocalCommandMode("Muse call requested")
         if (localCommandReplyActive) {
             localCommandReplyActive = false
@@ -1078,11 +1085,12 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         val state = _state.value
         if (state.pairedOwnerKey != pairing.pairingId) return false
         val chats = state.chats
-        if (threadId == null && chats == null) {
+        if (threadId == null && proactiveReply == null && chats == null) {
             _state.update { it.copy(errorMessage = s(R.string.error_cannot_load_chats, "Cannot start call because chat destinations could not be loaded")) }
             return false
         }
-        val destination = threadId ?: chats?.threadId
+        // A proactive message belongs to its subscribed chat, including Main (null).
+        val destination = if (proactiveReply != null) threadId else threadId ?: chats?.threadId
         val callGen: Long
         synchronized(callLock) {
             if (_state.value.wakeTuning || activeCallGen != 0L || closingCallJob?.isCompleted == false) {
@@ -1108,21 +1116,25 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         if (!isCallGenActive(callGen)) return false
         CallDiagnostics.record("call", if (wakeGeneration != null) "wake" else "manual")
         wakeDisplayAndBringToFront()
-        EarconPlayer.playWakeChime()
+        if (proactiveReply == null) EarconPlayer.playWakeChime()
 
         _state.update { s ->
             if (isCallGenActive(callGen)) {
                 s.copy(
                     callPhase = CallPhase.CONNECTING,
-                    activeChatName = if (threadId != null) s(R.string.chat_temporary, "Temporary") else requireNotNull(chats).selected,
+                    activeChatName = proactiveChatName ?: if (threadId != null) s(R.string.chat_temporary, "Temporary") else requireNotNull(chats).selected,
                     hangupSeconds = 0,
-                    transcriptText = "",
+                    transcriptText = proactiveReply.orEmpty(),
                     liveVideoActive = false,
                     videoTransport = "",
                     errorSeverity = ErrorSeverity.NONE,
                     errorMessage = "",
                 )
             } else s
+        }
+
+        if (proactiveReply != null && isCallGenActive(callGen)) {
+            sbv2TtsPlayer.onTranscriptDone("proactive-$callGen", proactiveReply)
         }
 
         val timeoutSec = _state.value.callLimitMinutes * 60.0
@@ -1291,6 +1303,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     ttsBusy = { sbv2TtsPlayer.isBusy() },
                     ttsPlaying = { sbv2TtsPlayer.isPlaybackVisible() },
                 )
+                if (proactiveReply != null) replyMonitor.rememberReply(proactiveReply)
                 val silenceTimer = CallSilenceTimer(
                     config = callSilenceConfigFor(wakeGeneration),
                     isBusy = {
@@ -1318,7 +1331,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     active = { isCallGenActive(callGen) },
                     silenceTimer = silenceTimer,
                     playReady = {
-                        if (autoContinuedCount > 0) {
+                        if (proactiveReply != null && sbv2TtsPlayer.isBusy()) {
+                            preRollBuffer.muteUntil(SystemClock.elapsedRealtime() + READY_CHIME_MUTE_MS)
+                        } else if (autoContinuedCount > 0) {
                             // Silent handoff: start the full reply window once the next turn is ready.
                             resetFollowUpTimer()
                         } else {
@@ -1352,7 +1367,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     check(control == null || control.ownerKey == ownerKey && control.session.vmId == session.vmId) {
                         "Call aborted because connection target changed"
                     }
-                    if (threadId == null && destination != null) {
+                    if (destination != null && (threadId == null || proactiveReply != null)) {
                         check(chats?.vmId == session.vmId) { "Call aborted because chat destination Muse changed" }
                     }
                     if (originalVmId == null) originalVmId = session.vmId
@@ -2097,7 +2112,42 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
     ): LinkOutcome {
         val st = store
         val outcome = try {
-            session.run(stopDef)
+            coroutineScope {
+                val monitor = launch {
+                    try {
+                        session.waitRegistered()
+                        launch {
+                            monitorProactiveChat(session, null) { reply ->
+                                handleProactiveReply(ownerKey, session, null, ChatTargets.MAIN, reply)
+                            }
+                        }
+                        _state.map { state ->
+                            if (state.pairedOwnerKey == ownerKey && state.chats?.vmId == session.vmId) {
+                                state.chats.threads
+                            } else emptyMap()
+                        }.distinctUntilChanged().collectLatest { threads ->
+                            coroutineScope {
+                                threads.forEach { (name, id) ->
+                                    launch {
+                                        monitorProactiveChat(session, id) { reply ->
+                                            handleProactiveReply(ownerKey, session, id, name, reply)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // Registration may fail as the link closes.
+                    }
+                }
+                try {
+                    session.run(stopDef)
+                } finally {
+                    monitor.cancel()
+                }
+            }
         } finally {
             closeSoundPlayer()
             activeControlLink.updateAndGet { cur ->
@@ -2118,6 +2168,30 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             )
         }
         return outcome
+    }
+
+    private fun handleProactiveReply(
+        ownerKey: String,
+        session: LinkSession,
+        threadId: String?,
+        name: String,
+        reply: jp.nuits.muse.protocol.ChatReply,
+    ) {
+        if (activeControlLink.get()?.session !== session || !session.isReadyAndOpen ||
+            store?.matchesPairing(ownerKey) != true || _state.value.pairedOwnerKey != ownerKey
+        ) return
+        val busy = isCallActive || localCommandModeActive || localCommandReplyActive ||
+            _state.value.callPhase != CallPhase.IDLE
+        val text = proactiveReplies.accept("$ownerKey:${session.vmId}:${threadId.orEmpty()}", reply, busy) ?: return
+        if (!busy) {
+            Log.i(TAG, "Starting conversation for an incoming Muse message")
+            if (!startVoiceCall(threadId = threadId, proactiveReply = text, proactiveChatName = name) &&
+                !isCallActive && _state.value.callPhase == CallPhase.IDLE
+            ) {
+                // The message can still be read aloud when a call cannot be opened.
+                speakLocalCommandReply(text)
+            }
+        }
     }
 
     internal fun handleAuthUnpaired(hangupReason: String, message: String) {
