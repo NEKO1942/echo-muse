@@ -89,8 +89,6 @@ import jp.nuits.echomuse.service.MediaAccessService
 import jp.nuits.echomuse.service.ScreenStage
 import jp.nuits.echomuse.service.HomePowerInfo
 import jp.nuits.echomuse.service.SpotifyNowPlaying
-import jp.nuits.echomuse.service.LrclibLyricsClient
-import jp.nuits.echomuse.service.LrclibResult
 import jp.nuits.echomuse.service.LyricsDbClient
 import jp.nuits.echomuse.service.LyricsDbResult
 import jp.nuits.echomuse.service.formatWatts
@@ -343,7 +341,6 @@ class MainActivity : Activity() {
     private lateinit var lyricsList: LinearLayout
     private lateinit var lyricsCreditView: TextView
     private var lyricsMessage: String? = null
-    private var geniusFallbackTrack: SpotifyNowPlaying? = null
     private var spotifyMode = false
     private var spotifyModeLyricsLayout: Boolean? = null
     private var lyricsEnabled = true
@@ -2961,11 +2958,13 @@ class MainActivity : Activity() {
         place(spotifyModeArtist, 42, 435, 292, 32)
         lyricsScroll = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
-            background = roundedBg(0x22000000, 16f)
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(24)
+            setBackgroundColor(Color.TRANSPARENT)
         }
         lyricsList = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 14, 24, 14)
+            setPadding(24, 54, 24, 112)
         }
         lyricsScroll.addView(lyricsList)
         place(lyricsScroll, 372, 86, 552, 274)
@@ -3053,7 +3052,6 @@ class MainActivity : Activity() {
             spotifyModeBackdrop.setImageBitmap(spotifyArtBitmap)
         }
         loadSpotifyArtwork(track?.artworkUrl)
-        val id = track?.itemId?.takeIf { it.matches(Regex("[A-Za-z0-9]{1,64}")) }
         val requestKey = track?.let { it.itemId ?: "${it.trackName}|${it.artistName}|${it.durationMs}" } ?: ""
         if (lyricsEnabled && requestKey != lyricsItemId) {
             lyricsJob?.cancel()
@@ -3062,64 +3060,23 @@ class MainActivity : Activity() {
             lyricViews = emptyList()
             highlightedLyric = -2
             lyricsCreditView.text = ""
-            geniusFallbackTrack = null
             lyricsMessage = getString(if (track == null) R.string.spotify_no_lyrics else R.string.lyrics_loading)
             showLyricLines()
             if (track != null) {
                 val preferWordSync = wordSyncEnabled
                 lyricsJob = uiScope.launch {
-                    val result = withContext(Dispatchers.IO) { LrclibLyricsClient.find(track) }
-                    if (lyricsItemId != requestKey) return@launch
-                    if (result is LrclibResult.Found && preferWordSync) {
-                        setLrclibLyrics(result)
-                        showLyricLines()
-                        updateLyricHighlight(position)
-                    }
-                    val dbResult = if (result == LrclibResult.NotFound ||
-                        (preferWordSync && result is LrclibResult.Found)) {
-                        withContext(Dispatchers.IO) { LyricsDbClient.find(track) }
-                    } else null
-                    if (lyricsItemId != requestKey) return@launch
-                    if (result is LrclibResult.Found && preferWordSync &&
-                        (dbResult !is LyricsDbResult.Found || dbResult.lines.none { it.words.size > 1 })) return@launch
-                    val localLines = if (result !is LrclibResult.Found && dbResult !is LyricsDbResult.Found && id != null) {
-                        withContext(Dispatchers.IO) {
-                            try {
-                                val file = getExternalFilesDir("lyrics")?.resolve(id + ".lrc")
-                                if (file != null && file.isFile && file.length() <= 256_000)
-                                    parseSpotifyLyrics(file.readText(Charsets.UTF_8))
-                                else emptyList()
-                            } catch (_: Exception) { emptyList() }
-                        }
-                    } else emptyList()
+                    val result = withContext(Dispatchers.IO) { LyricsDbClient.find(track) }
                     if (lyricsItemId != requestKey) return@launch
                     lyricsMessage = null
-                    val useWordTiming = preferWordSync && dbResult is LyricsDbResult.Found &&
-                        dbResult.lines.any { it.words.size > 1 }
-                    if (result is LrclibResult.Found && !useWordTiming) {
-                        setLrclibLyrics(result)
-                    } else if (dbResult is LyricsDbResult.Found) {
-                        lyricLines = if (dbResult.lines.isNotEmpty()) dbResult.lines.map { line ->
-                            val words = line.words.map { LyricWord(it.startMs, it.lengthMs, it.text) }
-                            LyricLine(words.minOf { it.startMs }, words.joinToString("") { it.text }, words)
-                        } else dbResult.plain.orEmpty().lineSequence().filter { it.isNotBlank() }
-                            .map { LyricLine(null, it.trim()) }.toList()
-                        lyricsCreditView.text = "LyricsDB"
-                        lyricsCreditView.contentDescription = lyricsCreditView.text
-                    } else if (localLines.isNotEmpty()) {
-                        lyricLines = localLines
-                    } else {
-                        if (result == LrclibResult.NotFound && dbResult == LyricsDbResult.NotFound) geniusFallbackTrack = track
-                        lyricsMessage = getString(when {
-                            dbResult == LyricsDbResult.RateLimited -> R.string.lyrics_rate_limited
-                            dbResult == LyricsDbResult.NetworkError -> R.string.lyrics_network_error
-                            else -> when (result) {
-                            LrclibResult.Instrumental -> R.string.lyrics_instrumental
-                            LrclibResult.RateLimited -> R.string.lyrics_rate_limited
-                            LrclibResult.NetworkError -> R.string.lyrics_network_error
-                            else -> R.string.spotify_no_lyrics
-                            }
-                        })
+                    when (result) {
+                        is LyricsDbResult.Found -> {
+                            lyricLines = lyricsDbLinesForDisplay(result, preferWordSync)
+                            lyricsCreditView.text = "LyricsDB"
+                            lyricsCreditView.contentDescription = lyricsCreditView.text
+                        }
+                        LyricsDbResult.NotFound -> lyricsMessage = getString(R.string.spotify_no_lyrics)
+                        LyricsDbResult.RateLimited -> lyricsMessage = getString(R.string.lyrics_rate_limited)
+                        LyricsDbResult.NetworkError -> lyricsMessage = getString(R.string.lyrics_network_error)
                     }
                     showLyricLines()
                     updateLyricHighlight(position)
@@ -3127,16 +3084,6 @@ class MainActivity : Activity() {
             }
         }
         if (lyricsEnabled) updateLyricHighlight(position)
-    }
-
-    private fun setLrclibLyrics(result: LrclibResult.Found) {
-        val synced = result.synced?.let(::parseSpotifyLyrics).orEmpty()
-        lyricLines = synced.ifEmpty {
-            result.plain.orEmpty().lineSequence().filter { it.isNotBlank() }
-                .map { LyricLine(null, it.trim()) }.toList()
-        }
-        lyricsCreditView.text = "LRCLIB"
-        lyricsCreditView.contentDescription = lyricsCreditView.text
     }
 
     private fun showLyricLines() {
@@ -3148,38 +3095,20 @@ class MainActivity : Activity() {
         if (lyricLines.isEmpty()) {
             lyricsList.addView(label(lyricsMessage ?: getString(R.string.spotify_no_lyrics), 20).apply {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                setTextColor(0xFFB8C6E0.toInt())
+                setTextColor(0xFFCCCCCC.toInt())
             }, LinearLayout.LayoutParams(MATCH_PARENT, 60))
             lyricViews = emptyList()
-            geniusFallbackTrack?.let { track ->
-                lyricsList.addView(spotifyControlButton(
-                    getString(R.string.lyrics_search_genius),
-                    getString(R.string.lyrics_search_genius)
-                ) { openGeniusSearch(track) }, LinearLayout.LayoutParams(MATCH_PARENT, 48))
-            }
+
         } else {
             lyricViews = lyricLines.map { line ->
-                label(line.text.ifEmpty { " " }, 24, true).apply {
+                label(line.text.ifEmpty { " " }, 28, true).apply {
                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                    setPadding(0, 8, 0, 8)
-                    setTextColor(0xFFB8C6E0.toInt())
+                    setPadding(0, 10, 0, 10)
+                    setTextColor(if (line.timeMs == null) 0xFFCCCCCC.toInt() else 0xFF777777.toInt())
                 }.also { lyricsList.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
             }
         }
         lyricsScroll.scrollTo(0, 0)
-    }
-
-    private fun openGeniusSearch(track: SpotifyNowPlaying) {
-        val uri = Uri.Builder().scheme("https").authority("genius.com").path("search")
-            .appendQueryParameter("q", "${track.trackName} ${track.primaryArtist ?: track.artistName}")
-            .build()
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, uri))
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, R.string.lyrics_no_browser, Toast.LENGTH_LONG).show()
-        } catch (_: SecurityException) {
-            Toast.makeText(this, R.string.lyrics_no_browser, Toast.LENGTH_LONG).show()
-        }
     }
 
     private fun updateLyricHighlight(position: Long) {
@@ -3189,14 +3118,14 @@ class MainActivity : Activity() {
             val previous = highlightedLyric
             if (previous in lyricViews.indices) {
                 lyricViews[previous].text = lyricLines[previous].text
-                lyricViews[previous].setTextColor(0xFFB8C6E0.toInt())
+                lyricViews[previous].setTextColor(0xFF777777.toInt())
             }
             highlightedLyric = index
             highlightedWord = -2
             completedWords = -1
             if (index >= 0) {
                 val view = lyricViews[index]
-                view.setTextColor(if (lyricLines[index].words.isEmpty()) 0xFF1ED760.toInt() else 0xFFB8C6E0.toInt())
+                view.setTextColor(Color.WHITE)
                 lyricsScroll.smoothScrollTo(0, (view.top - lyricsScroll.height / 3).coerceAtLeast(0))
             }
         }
@@ -3216,9 +3145,9 @@ class MainActivity : Activity() {
             val end = offset + word.text.length
             if (end <= styled.length && end > offset) {
                 val color = when {
-                    i == active -> 0xFF1ED760.toInt()
+                    i == active -> 0xFFE2CBE3.toInt()
                     word.startMs + word.lengthMs <= position -> 0xFFFFFFFF.toInt()
-                    else -> 0xFFB8C6E0.toInt()
+                    else -> 0xFFAAAAAA.toInt()
                 }
                 styled.setSpan(ForegroundColorSpan(color), offset, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }

@@ -215,11 +215,8 @@
     <string name="spotify_no_track">No track playing</string>
     <string name="spotify_no_lyrics">Lyrics unavailable</string>
     <string name="lyrics_loading">Loading lyrics…</string>
-    <string name="lyrics_instrumental">Instrumental track</string>
     <string name="lyrics_rate_limited">Lyrics service rate limit reached</string>
     <string name="lyrics_network_error">Could not connect to the lyrics service</string>
-    <string name="lyrics_search_genius">Search on Genius</string>
-    <string name="lyrics_no_browser">No browser is available</string>
     <string name="word_sync_on">Word sync ON</string>
     <string name="word_sync_off">Word sync OFF</string>
 </resources>

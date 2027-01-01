@@ -214,11 +214,8 @@
     <string name="spotify_no_track">再生中の曲はありません</string>
     <string name="spotify_no_lyrics">歌詞ファイルがありません</string>
     <string name="lyrics_loading">歌詞を取得中…</string>
-    <string name="lyrics_instrumental">インストゥルメンタル</string>
     <string name="lyrics_rate_limited">歌詞サービスの利用制限に達しました</string>
     <string name="lyrics_network_error">歌詞サービスに接続できませんでした</string>
-    <string name="lyrics_search_genius">Geniusで歌詞を探す</string>
-    <string name="lyrics_no_browser">ブラウザーを開けませんでした</string>
     <string name="word_sync_on">単語同期 ON</string>
     <string name="word_sync_off">単語同期 OFF</string>
 </resources>
