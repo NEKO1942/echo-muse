@@ -367,6 +367,47 @@ $adb = 'C:\echo-unlock\platform-tools\adb.exe'
 - 通話を開始できない場合は読み上げのみを試みる。重複判定はアプリの実行中に保持する。
 - 実装は `ProactiveChatMonitor.kt` と `EchoMuseService.kt`、判定の単体テストは `ProactiveReplyGateTest.kt`。
 
+### 4.10 Home Assistant 電力表示（Windows / Steam Machine / Ubuntu / PS5）
+
+- **目的**: 自宅サーバー `192.168.1.5` の Home Assistant で取得している4機器（Windows PC、Steam Machine、Ubuntu サーバー、PS5）の瞬時電力を、通常待機画面に表示する。
+- **関連ファイル**:
+  - `app/src/main/java/jp/nuits/echomuse/service/HomeAssistantPowerClient.kt`（`HomePowerInfo`、`HomeAssistantPowerClient`、JSON 解析 `parsePowerStateJson()` / `parseHomeAssistantPowerConfig()`、表示整形 `formatWatts()`）
+  - `app/src/test/java/jp/nuits/echomuse/service/HomeAssistantPowerClientTest.kt`
+  - `app/src/main/java/jp/nuits/echomuse/service/EchoMuseUiState.kt`（`homePower: HomePowerInfo? = null`）
+  - `app/src/main/java/jp/nuits/echomuse/service/EchoMuseService.kt`（`EchoMuseRuntime.startHomePower()` / `stopHomePower()`）
+  - `app/src/main/java/jp/nuits/echomuse/ui/MainActivity.kt`（待機画面の電力カード `powerCard` / `renderPowerCard()`）
+  - `app/src/main/java/jp/nuits/echomuse/ui/StandbyMotion.kt`（焼き付き防止の左右入れ替えに電力カードも追従）
+- **取得仕様**:
+  - `GET http://192.168.1.5:8123/api/states/<entity_id>` を機器ごとに取得し、`Authorization: Bearer <長期アクセストークン>` を付ける。LAN 内 HTTP のため既存の `android:usesCleartextTraffic="true"` を利用する。
+  - 取得間隔: 成功時は **10 秒**ごと、失敗時は **30 秒**後に再試行。通話中はポーリングを止める。一時的な失敗では直前の正常値を保持し、一度も取得できていない場合のみ非表示。
+  - `state` が数値でない場合（`unavailable` / `unknown` 等）はその機器だけ `-- W` 表示。`unit_of_measurement` が `kW` のセンサーは W に換算する。
+  - 取得結果はログタグ `EchoMusePower`（例: `power W: windows=123 steam=45 ubuntu=12 ps5=--`）で確認できる。トークンはログに出力しない。
+- **認可ファイル配置仕様（Git 管理外）**:
+  - アプリ専用領域 `files/home_assistant_config.json` に以下の形式で配置する。`base_url` は省略可（既定 `http://192.168.1.5:8123`）。エンティティ ID は Home Assistant の Web UI で表示している電力センサーのものに置き換えること:
+    ```json
+    {
+      "base_url": "http://192.168.1.5:8123",
+      "token": "<Home Assistant の長期アクセストークン>",
+      "entities": {
+        "windows": "sensor.<windows電力センサー>",
+        "steam_machine": "sensor.<steam_machine電力センサー>",
+        "ubuntu": "sensor.<ubuntu電力センサー>",
+        "ps5": "sensor.<ps5電力センサー>"
+      }
+    }
+    ```
+  - 長期アクセストークンは Home Assistant のプロフィール画面（セキュリティ → 長期アクセストークン）で作成する。トークンをリポジトリにコミットしないこと。
+  - ADB での配置例（Windows PowerShell）:
+    ```powershell
+    Get-Content -LiteralPath 'C:\path\to\home_assistant_config.json' -Raw |
+      & 'C:\echo-unlock\platform-tools\adb.exe' shell run-as jp.nuits.echomuse sh -c 'cat > files/home_assistant_config.json'
+    ```
+  - クライアントは `home_assistant_config.json` の更新日時・サイズ変化を検知して自動再読込するため、配置後にアプリ再ビルドは不要。ファイルが無い・不完全な場合は電力カードを表示しない。
+- **UI 仕様**:
+  - 通常待機画面のマイクボタン（`40,372,54,54`）の右隣（`110,372,365,54`）に、Spotify カードと同じ半透明カードで4列（Windows / Steam / Ubuntu / PS5、各列幅 `91`、ラベル `11px`・値 `18px` 太字、`123 W` 形式）を表示する。
+  - 焼き付き防止の `StandbyMotion` 左右入れ替えではマイクボタンと同じ移動で右側へ移る。夜間モード時は Spotify カードと同じく alpha `0.72`。
+  - スライドショーモード中は表示しない（スライドショー全面表示の下に隠れる）。
+
 ---
 
 ## 5. カスタムコミット履歴（`9ec27fd..HEAD`）

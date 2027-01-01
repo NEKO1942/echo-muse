@@ -86,7 +86,9 @@ import jp.nuits.echomuse.service.EchoMuseUiState
 import jp.nuits.echomuse.service.ErrorSeverity
 import jp.nuits.echomuse.service.MediaAccessService
 import jp.nuits.echomuse.service.ScreenStage
+import jp.nuits.echomuse.service.HomePowerInfo
 import jp.nuits.echomuse.service.SpotifyNowPlaying
+import jp.nuits.echomuse.service.formatWatts
 import jp.nuits.echomuse.service.WeatherIcon
 import jp.nuits.echomuse.service.WeatherInfo
 import jp.nuits.echomuse.service.weatherIconFor
@@ -309,6 +311,11 @@ class MainActivity : Activity() {
     private var spotifyArtUrl: String? = null
     private var spotifyArtBitmap: Bitmap? = null
     private val spotifyArtExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private lateinit var powerCard: FrameLayout
+    private lateinit var powerWindowsView: TextView
+    private lateinit var powerSteamView: TextView
+    private lateinit var powerUbuntuView: TextView
+    private lateinit var powerPs5View: TextView
     private lateinit var standbyNightBtn: TextView
     private lateinit var standbySlideshowBtn: TextView
     private lateinit var slideshowContainer: FrameLayout
@@ -879,7 +886,31 @@ class MainActivity : Activity() {
         renderedTalkAction = null
         // Icon-only circle, or an expanded pill when a status message is needed.
         panel.place(talk, 40, 372, 54, 54)
-        walk = StandbyMotion(panel, lake, shade, portrait, clock, talk,
+        // Home Assistant power card (Windows / Steam Machine / Ubuntu / PS5), beside the mic button.
+        // Hidden until home_assistant_config.json is configured and a sensor value arrives.
+        powerCard = FrameLayout(context).apply {
+            visibility = View.GONE
+            background = roundedBg(0x780D1528, 18f, 0x33FFFFFF, dp(1))
+            outlineProvider = roundedOutline(18f)
+            clipToOutline = true
+            contentDescription = "Home Assistant power"
+        }
+        panel.place(powerCard, 110, 372, 365, 54)
+        fun powerColumn(title: String, x: Int): TextView {
+            val titleView = label(title, 11).apply {
+                setTextColor(0xFFB8C6E0.toInt())
+                maxLines = 1
+            }
+            powerCard.place(titleView, x, 6, 91, 16)
+            val valueView = label("-- W", 18, true).apply { maxLines = 1 }
+            powerCard.place(valueView, x, 22, 91, 26)
+            return valueView
+        }
+        powerWindowsView = powerColumn("Windows", 0)
+        powerSteamView = powerColumn("Steam", 91)
+        powerUbuntuView = powerColumn("Ubuntu", 182)
+        powerPs5View = powerColumn("PS5", 273)
+        walk = StandbyMotion(panel, lake, shade, portrait, clock, talk, powerCard,
             listOf(gear, standbySlideshowBtn, standbyNightBtn, brand))
     }
 
@@ -2108,6 +2139,7 @@ class MainActivity : Activity() {
         }
         pinnedNoticeView.text = st.pinnedNotice.ifEmpty { if (!st.linkConnected) st.linkStatusText else "" }
         renderSpotifyCard(st)
+        renderPowerCard(st)
         if (slideshowMode) {
             releaseClip()
             return
@@ -2783,6 +2815,25 @@ class MainActivity : Activity() {
         if (height != null && lp.height != height) { lp.height = height; changed = true }
         if (width != null && lp.width != width) { lp.width = width; changed = true }
         if (changed) view.layoutParams = lp
+    }
+
+    private fun renderPowerCard(st: EchoMuseUiState) {
+        if (!::powerCard.isInitialized) return
+        val power: HomePowerInfo? = st.homePower
+        if (power == null || !power.hasAny) {
+            if (powerCard.visibility != View.GONE) powerCard.visibility = View.GONE
+            return
+        }
+        if (powerCard.visibility != View.VISIBLE) powerCard.visibility = View.VISIBLE
+        powerCard.alpha = if (st.nightDimEnabled) 0.72f else 1f
+        fun setPower(view: TextView, watts: Double?) {
+            val text = formatWatts(watts) + " W"
+            if (view.text.toString() != text) view.text = text
+        }
+        setPower(powerWindowsView, power.windowsW)
+        setPower(powerSteamView, power.steamMachineW)
+        setPower(powerUbuntuView, power.ubuntuW)
+        setPower(powerPs5View, power.ps5W)
     }
 
     private fun renderSpotifyCard(st: EchoMuseUiState) {

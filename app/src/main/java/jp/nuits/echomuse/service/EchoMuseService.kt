@@ -108,6 +108,8 @@ object EchoMuseRuntime {
     private var spotifyCollectJob: Job? = null
     private var weatherClient: WeatherClient? = null
     private var weatherCollectJob: Job? = null
+    private var homePowerClient: HomeAssistantPowerClient? = null
+    private var homePowerCollectJob: Job? = null
 
     @Synchronized
     internal fun startSpotifyNowPlaying(context: Context) {
@@ -164,6 +166,30 @@ object EchoMuseRuntime {
         weatherCollectJob = null
         weatherClient?.stop()
         weatherClient = null
+    }
+
+    @Synchronized
+    internal fun startHomePower(context: Context) {
+        if (homePowerClient != null) return
+        val client = HomeAssistantPowerClient(context.applicationContext) {
+            _state.value.callPhase == CallPhase.IDLE
+        }
+        homePowerClient = client
+        homePowerCollectJob = scope.launch {
+            client.power.collect { p ->
+                _state.update { s -> if (s.homePower == p) s else s.copy(homePower = p) }
+            }
+        }
+        client.start()
+    }
+
+    @Synchronized
+    internal fun stopHomePower() {
+        homePowerCollectJob?.cancel()
+        homePowerCollectJob = null
+        homePowerClient?.stop()
+        homePowerClient = null
+        _state.update { s -> s.copy(homePower = null) }
     }
 
     private fun s(resId: Int, fallback: String): String = AppStrings.get(appContext, resId, fallback)
@@ -2421,6 +2447,7 @@ class EchoMuseService : Service() {
         EchoMuseRuntime.initialize(this)
         EchoMuseRuntime.startSpotifyNowPlaying(this)
         EchoMuseRuntime.startWeather()
+        EchoMuseRuntime.startHomePower(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -2432,6 +2459,7 @@ class EchoMuseService : Service() {
     override fun onDestroy() {
         EchoMuseRuntime.stopSpotifyNowPlaying()
         EchoMuseRuntime.stopWeather()
+        EchoMuseRuntime.stopHomePower()
         EchoMuseRuntime.closeSoundPlayer()
         super.onDestroy()
     }
