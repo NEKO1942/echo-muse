@@ -79,6 +79,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import jp.nuits.echomuse.service.CallPhase
 import jp.nuits.echomuse.service.CommandPermissions
+import jp.nuits.echomuse.service.PrivateEndpoints
 import jp.nuits.echomuse.service.EchoMuseRuntime
 import jp.nuits.echomuse.service.LocalCommandStatus
 import jp.nuits.echomuse.service.EchoMuseService
@@ -1118,17 +1119,19 @@ class MainActivity : Activity() {
 
     private fun fetchWallpaperList() {
         if (wallpaperFetchInFlight) return
+        val videoBaseUrl = PrivateEndpoints.current.videoBaseUrl
+        if (videoBaseUrl.isBlank()) return
         wallpaperFetchInFlight = true
         val generation = wallpaperGeneration
         slideshowExecutor.execute {
             val urls = try {
-                val conn = URL("$VIDEO_WALLPAPER_BASE_URL/api/videos").openConnection() as HttpURLConnection
+                val conn = URL("$videoBaseUrl/api/videos").openConnection() as HttpURLConnection
                 try {
                     conn.connectTimeout = 5_000
                     conn.readTimeout = 8_000
                     conn.useCaches = false
                     if (conn.responseCode == 200) {
-                        parseVideoListJson(VIDEO_WALLPAPER_BASE_URL, conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+                        parseVideoListJson(videoBaseUrl, conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
                     } else {
                         emptyList()
                     }

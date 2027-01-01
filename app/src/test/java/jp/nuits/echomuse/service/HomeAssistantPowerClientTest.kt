@@ -32,11 +32,11 @@ class HomeAssistantPowerClientTest {
     }
 
     @Test
-    fun parseConfigDefaultsBaseUrl() {
+    fun parseConfigWithExplicitBaseUrl() {
         val config = parseHomeAssistantPowerConfig(
-            """{"token":"abc","entities":{"windows":"sensor.a","ps5":"sensor.b"}}""",
+            """{"base_url":"http://home-assistant.example:8123","token":"abc","entities":{"windows":"sensor.a","ps5":"sensor.b"}}""",
         )!!
-        assertEquals("http://192.168.1.5:8123", config.baseUrl)
+        assertEquals("http://home-assistant.example:8123", config.baseUrl)
         assertEquals("sensor.a", config.windowsEntity)
         assertEquals("", config.steamMachineEntity)
         assertEquals("sensor.b", config.ps5Entity)
@@ -45,9 +45,9 @@ class HomeAssistantPowerClientTest {
     @Test
     fun parseConfigTrimsTrailingSlash() {
         val config = parseHomeAssistantPowerConfig(
-            """{"base_url":"http://192.168.1.5:8123/","token":"abc","entities":{"ubuntu":"sensor.c"}}""",
+            """{"base_url":"http://home-assistant.example:8123/","token":"abc","entities":{"ubuntu":"sensor.c"}}""",
         )!!
-        assertEquals("http://192.168.1.5:8123", config.baseUrl)
+        assertEquals("http://home-assistant.example:8123", config.baseUrl)
     }
 
     @Test

@@ -210,8 +210,8 @@ internal fun parseWavHeader(input: InputStream): WavHeader {
 }
 
 internal class Sbv2TtsPlayer(
-    private val speechUrl: String = DEFAULT_SPEECH_URL,
-    private val bearerToken: String = DEFAULT_TOKEN,
+    private val speechUrl: String = "",
+    private val bearerToken: String = "",
     private val voiceId: String = DEFAULT_VOICE_ID,
     private val echoTailMs: Long = 350L,
     private val playbackOutput: ((ByteArray) -> Unit)? = null,
@@ -686,8 +686,6 @@ internal class Sbv2TtsPlayer(
         private const val TAG = "IrodoriTtsPlayer"
         private const val PLAYBACK_QUEUE_CAPACITY = 2
         private val END = ByteArray(0)
-        const val DEFAULT_SPEECH_URL = "http://192.168.1.5:18889/v1/audio/speech"
-        const val DEFAULT_TOKEN = "echomuse-irodori"
         const val DEFAULT_VOICE_ID = "de863f21-0f74-460b-bbf5-7aeddc113a84"
     }
 }

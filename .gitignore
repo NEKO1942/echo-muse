@@ -12,4 +12,7 @@ local.properties
 /tools/interop/.venv/
 __pycache__/
 home_assistant_config.json
-
+/docs/CUSTOM_SPEC.md
+/private_endpoints.json
+/.env
+/.env.*

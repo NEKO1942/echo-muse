@@ -8,7 +8,7 @@ import org.junit.Test
 import kotlin.random.Random
 
 class VideoWallpaperDeckTest {
-    private val base = "http://192.168.1.5:18890"
+    private val base = "http://192.0.2.5:18890"
 
     @Test fun parsesRelativeUrlsIntoAbsoluteUrls() {
         val json = """{"videos": [
@@ -17,8 +17,8 @@ class VideoWallpaperDeckTest {
         ]}"""
         assertEquals(
             listOf(
-                "http://192.168.1.5:18890/videos/kokonae.mp4",
-                "http://192.168.1.5:18890/videos/hifumi%20%28swimsuit%29.mp4",
+                "http://192.0.2.5:18890/videos/kokonae.mp4",
+                "http://192.0.2.5:18890/videos/hifumi%20%28swimsuit%29.mp4",
             ),
             parseVideoListJson(base, json),
         )
@@ -32,9 +32,9 @@ class VideoWallpaperDeckTest {
         ]}"""
         assertEquals(
             listOf(
-                "http://192.168.1.5:18890/videos/a.mp4",
+                "http://192.0.2.5:18890/videos/a.mp4",
                 "http://example.local:18890/videos/b.mp4",
-                "http://192.168.1.5:18890/videos/sub/c.mp4",
+                "http://192.0.2.5:18890/videos/sub/c.mp4",
             ),
             parseVideoListJson("$base/", json),
         )
@@ -44,8 +44,8 @@ class VideoWallpaperDeckTest {
         val json = """{"videos": [{"name": "nodoka hot spring.mp4"}, {"name": "日本語.mp4"}]}"""
         assertEquals(
             listOf(
-                "http://192.168.1.5:18890/videos/nodoka%20hot%20spring.mp4",
-                "http://192.168.1.5:18890/videos/%E6%97%A5%E6%9C%AC%E8%AA%9E.mp4",
+                "http://192.0.2.5:18890/videos/nodoka%20hot%20spring.mp4",
+                "http://192.0.2.5:18890/videos/%E6%97%A5%E6%9C%AC%E8%AA%9E.mp4",
             ),
             parseVideoListJson(base, json),
         )

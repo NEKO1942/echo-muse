@@ -336,7 +336,9 @@ object EchoMuseRuntime {
     private const val CALL_AVATAR_SYNC_INTERVAL_MS = 2_000L
 
     private val soundEchoGuard = PlaybackEchoGuard(SOUND_ECHO_TAIL_MS)
-    private val sbv2TtsPlayer = Sbv2TtsPlayer()
+    private val sbv2TtsPlayer by lazy {
+        Sbv2TtsPlayer(speechUrl = PrivateEndpoints.current.ttsUrl, bearerToken = PrivateEndpoints.current.ttsToken)
+    }
     private val proactiveReplies = ProactiveReplyGate()
 
     @Volatile
@@ -364,7 +366,9 @@ object EchoMuseRuntime {
     private val wakeCalls = WakeCallGuard()
 
     // ---- Two-stage local command ("アレクサ" -> listen -> "パソコンつけて" -> Wake-on-LAN on neko) ----
-    private val localCommandClient = LocalVoiceCommandClient(endpoint = LocalVoiceCommandClient.LOCAL_COMMAND_ENDPOINT)
+    private val localCommandClient by lazy {
+        LocalVoiceCommandClient(endpoint = PrivateEndpoints.current.localCommandUrl)
+    }
     private val localCommandLock = Any()
     @Volatile
     private var localCommandModeActive = false
@@ -427,6 +431,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
 
     fun initialize(context: Context) {
         val ctx = context.applicationContext
+        PrivateEndpoints.initialize(ctx)
         synchronized(this) {
             if (appContext == null) {
                 appContext = ctx

@@ -3,9 +3,6 @@ package jp.nuits.echomuse.ui
 import org.json.JSONObject
 import kotlin.random.Random
 
-/** Base URL of the video wallpaper server on neko (echo-muse-wallpapers.service, port 18890). */
-internal const val VIDEO_WALLPAPER_BASE_URL = "http://192.168.1.5:18890"
-
 /**
  * Parse the JSON returned by GET /api/videos on the wallpaper server:
  * {"videos": [{"name": "<filename>", "url": "/videos/<url-encoded-rel-path>"}]}.

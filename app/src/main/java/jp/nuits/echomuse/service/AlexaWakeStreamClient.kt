@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
  * audio thread. Connection failures are retried with backoff and never affect Muse.
  */
 internal class AlexaWakeStreamClient(
-    private val host: String = "192.168.1.5",
+    private val host: String = PrivateEndpoints.current.alexaHost,
     private val port: Int = 18892,
     private val onAlexaWake: () -> Unit,
     private val onSeiaWake: () -> Unit = {},
@@ -29,7 +29,7 @@ internal class AlexaWakeStreamClient(
     private var thread: Thread? = null
 
     fun start() {
-        if (running) return
+        if (running || host.isBlank()) return
         running = true
         thread = Thread(::runLoop, "echomuse-alexa-wake").apply {
             isDaemon = true

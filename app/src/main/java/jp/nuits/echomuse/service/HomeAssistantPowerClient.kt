@@ -48,13 +48,13 @@ internal data class HomeAssistantPowerConfig(
 )
 
 /**
- * Polls Home Assistant on the home server (default http://192.168.1.5:8123) for the
+ * Polls Home Assistant on the home server (configured locally) for the
  * instantaneous power sensors of the Windows PC, Steam Machine, Ubuntu server and PS5.
  *
  * Credentials and entity ids come from files/home_assistant_config.json in the app-private
  * directory (never committed to the repository), e.g.:
  * {
- *   "base_url": "http://192.168.1.5:8123",
+ *   "base_url": "http://home-assistant.example:8123",
  *   "token": "<long-lived access token>",
  *   "entities": {
  *     "windows": "sensor.xxx_power",
@@ -190,7 +190,6 @@ class HomeAssistantPowerClient(
     companion object {
         private const val TAG = "EchoMusePower"
         const val CONFIG_NAME = "home_assistant_config.json"
-        const val DEFAULT_BASE_URL = "http://192.168.1.5:8123"
         private const val POLL_INTERVAL_MS = 3_000L
         private const val RETRY_INTERVAL_MS = 5_000L
         private const val CONFIG_RECHECK_MS = 5_000L
@@ -212,13 +211,14 @@ internal fun parseHomeAssistantPowerConfig(body: String): HomeAssistantPowerConf
     val entities = root.optJSONObject("entities") ?: return null
     val config = HomeAssistantPowerConfig(
         baseUrl = root.optString("base_url").trim().trimEnd('/')
-            .ifEmpty { HomeAssistantPowerClient.DEFAULT_BASE_URL },
+            .ifEmpty { PrivateEndpoints.current.homeAssistantBaseUrl },
         token = token,
         windowsEntity = entities.optString("windows").trim(),
         steamMachineEntity = entities.optString("steam_machine").trim(),
         ubuntuEntity = entities.optString("ubuntu").trim(),
         ps5Entity = entities.optString("ps5").trim(),
     )
+    if (config.baseUrl.isBlank()) return null
     val anyEntity = listOf(
         config.windowsEntity, config.steamMachineEntity, config.ubuntuEntity, config.ps5Entity,
     ).any { it.isNotEmpty() }

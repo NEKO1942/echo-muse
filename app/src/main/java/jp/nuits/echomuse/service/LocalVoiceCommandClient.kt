@@ -44,12 +44,12 @@ internal const val DEFAULT_WOL_REPLY = "パソコンの電源を入れました�
  * Fail-open: any network error, timeout or bad response returns matched=false so Muse still starts.
  */
 internal class LocalVoiceCommandClient(
-    private val endpoint: String = DEFAULT_ENDPOINT,
+    private val endpoint: String = "",
     private val connectTimeoutMs: Int = 1_500,
     private val readTimeoutMs: Int = 6_000,
 ) {
     fun check(pcm16k: ByteArray): LocalVoiceCommandResult {
-        if (pcm16k.isEmpty()) return LocalVoiceCommandResult.NO_MATCH
+        if (endpoint.isBlank() || pcm16k.isEmpty()) return LocalVoiceCommandResult.NO_MATCH
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
@@ -81,7 +81,5 @@ internal class LocalVoiceCommandClient(
 
     companion object {
         private const val TAG = "LocalVoiceCommand"
-        const val DEFAULT_ENDPOINT = "http://192.168.1.5:18891/api/voice-command"
-        const val LOCAL_COMMAND_ENDPOINT = "http://192.168.1.5:18891/api/local-command"
     }
 }
