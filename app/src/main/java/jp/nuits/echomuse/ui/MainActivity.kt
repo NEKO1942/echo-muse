@@ -336,7 +336,7 @@ class MainActivity : Activity() {
     private lateinit var lyricsToggle: TextView
     private lateinit var wordSyncToggle: TextView
     private var wordSyncEnabled = true
-    private lateinit var lyricsScroll: ScrollView
+    private lateinit var lyricsScroll: LyricsScrollView
     private lateinit var lyricsList: LinearLayout
     private lateinit var lyricsCreditView: TextView
     private var lyricsMessage: String? = null
@@ -348,7 +348,7 @@ class MainActivity : Activity() {
     private var lyricLines = emptyList<LyricLine>()
     private var lyricViews = emptyList<TextView>()
     private var highlightedLyric = -2
-    private var hasWordTiming = false
+    private var hasTimedLyrics = false
     private var slideshowMode = false
     private var slideshowFrontIsA = true
     private var slideshowHasPhoto = false
@@ -472,11 +472,11 @@ class MainActivity : Activity() {
         uiScope.launch {
             while (isActive) {
                 val track = EchoMuseRuntime.state.value.spotifyNowPlaying
-                if (resumed && spotifyMode && lyricsEnabled && hasWordTiming &&
+                if (resumed && spotifyMode && lyricsEnabled && hasTimedLyrics &&
                     ::spotifyModeContainer.isInitialized && spotifyModeContainer.isShown && track != null) {
                     val elapsed = if (track.isPlaying) (System.currentTimeMillis() - track.updatedAtMs).coerceAtLeast(0L) else 0L
                     updateLyricHighlight((track.progressMs + elapsed).coerceIn(0L, track.durationMs.coerceAtLeast(0L)))
-                    delay(if (track.isPlaying) 16L else 250L)
+                    if (track.isPlaying) awaitLyricsFrame() else delay(250L)
                 } else delay(500L)
             }
         }
@@ -2953,7 +2953,7 @@ class MainActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
         }
         place(spotifyModeArtist, 42, 435, 292, 32)
-        lyricsScroll = ScrollView(context).apply {
+        lyricsScroll = LyricsScrollView(context).apply {
             isVerticalScrollBarEnabled = false
             isVerticalFadingEdgeEnabled = true
             setFadingEdgeLength(24)
@@ -3083,10 +3083,19 @@ class MainActivity : Activity() {
         if (lyricsEnabled) updateLyricHighlight(position)
     }
 
+    private suspend fun awaitLyricsFrame() = kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
+        val choreographer = android.view.Choreographer.getInstance()
+        val callback = android.view.Choreographer.FrameCallback {
+            if (continuation.isActive) continuation.resume(Unit) { _, _, _ -> }
+        }
+        choreographer.postFrameCallback(callback)
+        continuation.invokeOnCancellation { choreographer.removeFrameCallback(callback) }
+    }
+
     private fun showLyricLines() {
         lyricsList.removeAllViews()
         highlightedLyric = -2
-        hasWordTiming = lyricLines.any { it.words.isNotEmpty() }
+        hasTimedLyrics = lyricLines.any { it.timeMs != null }
         if (lyricLines.isEmpty()) {
             lyricsList.addView(label(lyricsMessage ?: getString(R.string.spotify_no_lyrics), 20).apply {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
@@ -3103,7 +3112,12 @@ class MainActivity : Activity() {
                     includeFontPadding = false
                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
                     setPadding(0, 10, 0, 10)
-                    setTextColor(if (line.timeMs == null) 0xFFCCCCCC.toInt() else 0xFF777777.toInt())
+                    setTextColor(if (line.timeMs == null) 0xFFCCCCCC.toInt() else Color.WHITE)
+                    alpha = if (line.timeMs == null) 1f else 0.46f
+                    if (line.timeMs != null) {
+                        scaleX = 0.97f
+                        scaleY = 0.97f
+                    }
                 }.also { lyricsList.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
             }
         }
@@ -3117,13 +3131,20 @@ class MainActivity : Activity() {
             val previous = highlightedLyric
             if (previous in lyricViews.indices) {
                 (lyricViews[previous] as? LyricSweepTextView)?.clearSweep()
-                lyricViews[previous].setTextColor(0xFF777777.toInt())
+                val old = lyricViews[previous]
+                old.setTextColor(Color.WHITE)
+                old.animate().alpha(0.46f).scaleX(0.97f).scaleY(0.97f).setDuration(320)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
             }
             highlightedLyric = index
             if (index >= 0) {
                 val view = lyricViews[index]
                 view.setTextColor(if (lyricLines[index].words.isEmpty()) Color.WHITE else 0xFFAAAAAA.toInt())
-                lyricsScroll.smoothScrollTo(0, (view.top - lyricsScroll.height / 3).coerceAtLeast(0))
+                view.pivotX = 0f
+                view.pivotY = view.height / 2f
+                view.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(320)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+                lyricsScroll.focusLine(view)
             }
         }
         if (index < 0) return
