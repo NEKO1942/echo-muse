@@ -137,6 +137,10 @@ internal class AudioCaptureLoop(
                     alexa = WakeWordDetector(WakeSensitivity.DEFAULT, modelFile("alexa.pte"))
                     var alexaFeeding = false
                     var seiaFeeding = false
+                    var diagnosticFrames = 0
+                    var diagnosticRms = 0.0
+                    var diagnosticSeia = 0f
+                    var diagnosticAlexa = 0f
                     record = AndroidMic24kCapture()
                     activeRecord = record
 
@@ -284,6 +288,27 @@ internal class AudioCaptureLoop(
                         if (feedAlexa && !alexaFeeding) alexa.resetWithThreshold(0.22f)
                         alexaFeeding = feedAlexa
                         val alexaWoke = feedAlexa && alexa.feedPcm(captured.nativePcm, captured.nativeSampleRate)
+                        if (jp.nuits.echomuse.BuildConfig.DEBUG && WakeWordDiagnostics.enabled) {
+                            var energy = 0.0
+                            var i = 0
+                            while (i + 1 < pcmBytes.size) {
+                                val sample = ((pcmBytes[i].toInt() and 255) or (pcmBytes[i + 1].toInt() shl 8)).toShort().toDouble()
+                                energy += sample * sample
+                                i += 2
+                            }
+                            diagnosticRms = maxOf(diagnosticRms, kotlin.math.sqrt(energy / maxOf(1, pcmBytes.size / 2)))
+                            if (feedSeia) diagnosticSeia = maxOf(diagnosticSeia, seia.takePeakWindowMean())
+                            if (feedAlexa) diagnosticAlexa = maxOf(diagnosticAlexa, alexa.takePeakWindowMean())
+                            if (++diagnosticFrames >= 50) {
+                                Log.i("WakeLive", "rmsMax=$diagnosticRms seiaPeak=$diagnosticSeia alexaPeak=$diagnosticAlexa " +
+                                    "seiaFeed=$feedSeia alexaFeed=$feedAlexa stage=${curState.effectiveStage} " +
+                                    "enabled=${curState.wakeWordEnabled} paired=${curState.isPaired} muted=$hwMuted " +
+                                    "suppressed=$soundSuppressed tuning=${curState.wakeTuning} cooldown=$inCooldown")
+                                diagnosticFrames = 0; diagnosticRms = 0.0; diagnosticSeia = 0f; diagnosticAlexa = 0f
+                            }
+                        } else {
+                            diagnosticFrames = 0; diagnosticRms = 0.0; diagnosticSeia = 0f; diagnosticAlexa = 0f
+                        }
                         if (standbyListen) {
                             try {
                                 onStandbyFrame(pcmBytes)
