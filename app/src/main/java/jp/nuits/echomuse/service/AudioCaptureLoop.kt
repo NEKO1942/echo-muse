@@ -274,7 +274,7 @@ internal class AudioCaptureLoop(
 
                         // Custom call model follows the same listening and tuning gates as Hey Muse.
                         val feedSeia = shouldDetect && !localCommandModeActive() && !localCommandReplyPlaying()
-                        if (feedSeia && !seiaFeeding) seia.resetWithThreshold(curState.wakeThreshold / 100f)
+                        if (feedSeia && !seiaFeeding) seia.resetWithThreshold(personalSeiaThreshold(curState.wakeThreshold / 100f))
                         seiaFeeding = feedSeia
                         val seiaWoke = feedSeia && seia.feedPcm(captured.nativePcm, captured.nativeSampleRate)
                         val seiaScore = if (seiaWoke) seia.takePeakScore() else 0f
@@ -285,7 +285,7 @@ internal class AudioCaptureLoop(
                             (localCommandModeActive() ||
                                 (curState.effectiveStage == ScreenStage.STANDBY && !localCommandReplyPlaying()))
                         val feedAlexa = standbyListen && !localCommandModeActive()
-                        if (feedAlexa && !alexaFeeding) alexa.resetWithThreshold(0.22f)
+                        if (feedAlexa && !alexaFeeding) alexa.resetWithThreshold(0.65f)
                         alexaFeeding = feedAlexa
                         val alexaWoke = feedAlexa && alexa.feedPcm(captured.nativePcm, captured.nativeSampleRate)
                         if (jp.nuits.echomuse.BuildConfig.DEBUG && WakeWordDiagnostics.enabled) {
@@ -380,4 +380,10 @@ internal class AudioCaptureLoop(
             }
         }
     }
+}
+
+// Preserve the sensitivity setting while calibrating its default (22) for the personal model.
+private fun personalSeiaThreshold(base: Float): Float {
+    val multiplier = (0.8f / 0.2f) / (0.22f / 0.78f)
+    return (base * multiplier / (1f - base + base * multiplier)).coerceIn(0.01f, 0.99f)
 }
