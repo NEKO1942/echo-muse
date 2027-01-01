@@ -172,7 +172,7 @@ class CallReplySilenceTest {
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                 }
-                val body = ByteArray(44)
+                val body = jp.nuits.echomuse.audio.testWav(byteArrayOf(1, 0, 2, 0))
                 exchange.sendResponseHeaders(status, body.size.toLong())
                 exchange.responseBody.use { it.write(body) }
             }

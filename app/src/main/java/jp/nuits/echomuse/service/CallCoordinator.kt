@@ -15,6 +15,7 @@ internal class CallCoordinator(
     private val onSpeakDone: (String?, String) -> Unit = { _, _ -> },
     private val onSpeakFlush: () -> Unit = {},
     private val replyMonitor: CallReplyMonitor? = null,
+    private val onSpeakEnd: (String?) -> Unit = {},
 ) {
     constructor(
         _state: MutableStateFlow<EchoMuseUiState>,
@@ -107,6 +108,8 @@ internal class CallCoordinator(
             }
             is VoiceCallEvent.TranscriptDone -> {
                 val cleaned = sanitizeDisplayText(ev.text)
+                // An empty final transcript still completes any text received in earlier deltas.
+                if (cleaned.isEmpty()) onSpeakEnd(ev.responseId)
                 if (cleaned.isNotEmpty()) {
                     onSpeakDone(ev.responseId, cleaned)
                     replyMonitor?.rememberReply(cleaned.takeLast(32))
@@ -120,8 +123,11 @@ internal class CallCoordinator(
                 onSpeakFlush()
                 updateCall { it.copy(callPhase = CallPhase.LISTENING) }
             }
+            is VoiceCallEvent.ResponseDone -> {
+                // Speak any remaining text if the response ends without a final transcript.
+                onSpeakEnd(ev.responseId)
+            }
             is VoiceCallEvent.ResponseStarted,
-            is VoiceCallEvent.ResponseDone,
             is VoiceCallEvent.AudioChunk,
             VoiceCallEvent.InputSuppressed -> Unit
         }

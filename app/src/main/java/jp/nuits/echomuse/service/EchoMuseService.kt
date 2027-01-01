@@ -1332,6 +1332,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                     onSpeakDelta = { id, text -> sbv2TtsPlayer.onTranscriptDelta(id, text) },
                     onSpeakDone = { id, text -> sbv2TtsPlayer.onTranscriptDone(id, text) },
                     onSpeakFlush = { sbv2TtsPlayer.flush() },
+                    onSpeakEnd = { id -> sbv2TtsPlayer.finishPendingTextForResponse(id) },
                     replyMonitor = replyMonitor,
                 )
                 replySyncJob = scope.launch {
@@ -1414,6 +1415,9 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
                         admissionSent = call.admissionSent
                     }
                     CallDiagnostics.record("call", reason)
+                    if (!useVideoCall && shouldDrainTtsOnCallEnd(reason) && isCallGenActive(callGen)) {
+                        sbv2TtsPlayer.finishPendingText()
+                    }
                     Log.i(TAG, "Call ended: reason=${reason} ttsBusy=${sbv2TtsPlayer.isBusy()}")
                     // The SDK only drains Muse's original audio. Let Seia's reply finish if Muse closed the stream.
                     var drainedTts = false
