@@ -337,7 +337,6 @@ object EchoMuseRuntime {
 
     // ---- Two-stage local command ("アレクサ" -> listen -> "パソコンつけて" -> Wake-on-LAN on neko) ----
     private val localCommandClient = LocalVoiceCommandClient(endpoint = LocalVoiceCommandClient.LOCAL_COMMAND_ENDPOINT)
-    private val alexaWakeStream = AlexaWakeStreamClient(onAlexaWake = { onAlexaWake() }, onSeiaWake = { onSeiaWake() })
     private val localCommandLock = Any()
     @Volatile
     private var localCommandModeActive = false
@@ -358,6 +357,9 @@ object EchoMuseRuntime {
             shouldMuteCallMicForSound(nowElapsedMs = now, captureStartElapsedMs = captureStart)
         },
         onWake = { generation -> startVoiceCall(wakeGeneration = generation) },
+        modelFile = { name -> WakeWordModels.file(checkNotNull(appContext), name) },
+        onAlexaWake = { onAlexaWake() },
+        onSeiaWake = { generation -> onSeiaWake(generation) },
         onStandbyFrame = { frame -> onStandbyMicFrame(frame) },
         onStandbyInactive = { onStandbyListeningInactive() },
         localCommandReplyPlaying = { localCommandReplyActive || sbv2TtsPlayer.isBusy() },
@@ -890,20 +892,16 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             standbyPreRoll.addLast(frame.copyOf())
             while (standbyPreRoll.size > 8) standbyPreRoll.removeFirst()
         }
-        alexaWakeStream.start()
-        alexaWakeStream.setStreaming(!localCommandReplyActive)
-        alexaWakeStream.offer24k(frame)
     }
 
     private fun onStandbyListeningInactive() {
         if (localCommandModeActive && isCallActive) {
             cancelLocalCommandMode("muse call started")
         }
-        alexaWakeStream.setStreaming(false)
     }
 
-    /** 「セイア」 detected by neko on the standby stream: start a Muse call the same way 「Hey Muse」 does. */
-    private fun onSeiaWake() {
+    /** 「セイア」 detected locally: start a Muse call the same way 「Hey Muse」 does. */
+    private fun onSeiaWake(generation: Long) {
         val st = _state.value
         if (isCallActive || localCommandModeActive || localCommandReplyActive ||
             st.effectiveStage != ScreenStage.STANDBY || st.wakeTuning || !st.wakeWordEnabled ||
@@ -919,7 +917,7 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
         Log.i("EchoMuse", "Seia wake: starting Muse call")
         // Same entry point as the on-device 「Hey Muse」 detector, with the current wake generation
         // so the call uses the wake-word silence timeout and is cancelled if wake detection is disabled.
-        startVoiceCall(wakeGeneration = wakeCalls.generation)
+        startVoiceCall(wakeGeneration = generation)
     }
 
     private fun onAlexaWake() {
@@ -937,7 +935,6 @@ A bedside and desk smart display running Echo Muse on LineageOS 18.1 with a 960x
             localCommandRecorder = rec
             localCommandModeActive = true
         }
-        alexaWakeStream.setStreaming(false)
         Log.i("EchoMuse", "Alexa wake: entering local command listening mode")
         EarconPlayer.playReadyChime()
         wakeDisplayAndBringToFront()

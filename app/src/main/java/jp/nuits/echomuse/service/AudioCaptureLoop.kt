@@ -15,6 +15,8 @@ import jp.nuits.muse.protocol.RealtimeVoiceCall
 import jp.nuits.muse.wakeword.PreRollFrameBuffer
 import jp.nuits.muse.wakeword.WakeWordBacklogException
 import jp.nuits.muse.wakeword.WakeWordDetector
+import jp.nuits.muse.wakeword.WakeSensitivity
+import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 /** Each detector reset also invalidates any detection still waiting to start a call. */
@@ -97,6 +99,9 @@ internal class AudioCaptureLoop(
     private val canListen: () -> Boolean,
     private val muteCallInput: (captureStartElapsedMs: Long, nowElapsedMs: Long) -> Boolean = { _, _ -> false },
     private val onWake: (Long) -> Unit,
+    private val modelFile: (String) -> File,
+    private val onAlexaWake: () -> Unit,
+    private val onSeiaWake: (Long) -> Unit,
     /** Receives every 24 kHz mic frame while idle on standby, for local command detection. */
     private val onStandbyFrame: (ByteArray) -> Unit = {},
     /** Called when standby listening is not allowed, so a partial utterance can be dropped. */
@@ -124,8 +129,14 @@ internal class AudioCaptureLoop(
                 }
                 var record: AndroidMic24kCapture? = null
                 var detector: WakeWordDetector? = null
+                var seia: WakeWordDetector? = null
+                var alexa: WakeWordDetector? = null
                 try {
                     detector = WakeWordDetector()
+                    seia = WakeWordDetector(WakeSensitivity.DEFAULT, modelFile("seia.pte"))
+                    alexa = WakeWordDetector(WakeSensitivity.DEFAULT, modelFile("alexa.pte"))
+                    var alexaFeeding = false
+                    var seiaFeeding = false
                     record = AndroidMic24kCapture()
                     activeRecord = record
 
@@ -172,6 +183,8 @@ internal class AudioCaptureLoop(
                         }
 
                         detector.setSuppressed(soundSuppressed)
+                        seia.setSuppressed(soundSuppressed)
+                        alexa.setSuppressed(soundSuppressed)
 
                         val curState = _state.value
                         if (generation != wakeCalls.generation) continue
@@ -255,11 +268,22 @@ internal class AudioCaptureLoop(
                             }
                         }
 
-                        // Independent of the wake-word toggle: Alexa command listening only needs standby.
+                        // Custom call model follows the same listening and tuning gates as Hey Muse.
+                        val feedSeia = shouldDetect && !localCommandModeActive() && !localCommandReplyPlaying()
+                        if (feedSeia && !seiaFeeding) seia.resetWithThreshold(curState.wakeThreshold / 100f)
+                        seiaFeeding = feedSeia
+                        val seiaWoke = feedSeia && seia.feedPcm(captured.nativePcm, captured.nativeSampleRate)
+                        val seiaScore = if (seiaWoke) seia.takePeakScore() else 0f
+
+                        // Alexa remains available in standby independently of the call wake toggle.
                         val standbyListen = !callActive && canListen() && !inCooldown && !soundSuppressed &&
                             !hwMuted && !curState.wakeTuning && activeRequest == null &&
                             (localCommandModeActive() ||
                                 (curState.effectiveStage == ScreenStage.STANDBY && !localCommandReplyPlaying()))
+                        val feedAlexa = standbyListen && !localCommandModeActive()
+                        if (feedAlexa && !alexaFeeding) alexa.resetWithThreshold(0.22f)
+                        alexaFeeding = feedAlexa
+                        val alexaWoke = feedAlexa && alexa.feedPcm(captured.nativePcm, captured.nativeSampleRate)
                         if (standbyListen) {
                             try {
                                 onStandbyFrame(pcmBytes)
@@ -272,12 +296,12 @@ internal class AudioCaptureLoop(
 
                         val cur = _state.value
                         val soundEffectInCall = callActive && soundSuppressed
-                        if (woke ||
+                        if (woke || seiaWoke ||
                             cur.wakeListeningActive != shouldDetect ||
                             cur.hardwareMicMuted != hwMuted ||
                             cur.soundEffectActive != soundEffectInCall
                         ) {
-                            val score = if (woke) detector.takePeakScore() else 0f
+                            val score = maxOf(if (woke) detector.takePeakScore() else 0f, seiaScore)
                             _state.update { s ->
                                 s.copy(
                                     wakeListeningActive = shouldDetect,
@@ -288,9 +312,16 @@ internal class AudioCaptureLoop(
                             }
                         }
 
-                        if (woke && !isCallActive()) {
-                            detector.reset()
-                            onWake(generation)
+                        if ((woke || seiaWoke) && !isCallActive()) {
+                            detector.resetWindow()
+                            seia.resetWindow()
+                            alexa.resetWindow()
+                            if (seiaWoke) onSeiaWake(generation) else onWake(generation)
+                        } else if (alexaWoke && !isCallActive()) {
+                            detector.resetWindow()
+                            seia.resetWindow()
+                            alexa.resetWindow()
+                            onAlexaWake()
                         }
                     }
                 } catch (e: CancellationException) {
@@ -316,6 +347,8 @@ internal class AudioCaptureLoop(
                     }
                     try {
                         detector?.close()
+                        seia?.close()
+                        alexa?.close()
                     } catch (_: Exception) {
                     }
                 }
