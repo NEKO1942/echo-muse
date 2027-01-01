@@ -52,7 +52,16 @@ data class EchoMuseUiState(
     val pairingStatusText: String = "",
     val wakeWordEnabled: Boolean = true,
     val wakeThreshold: Int = WakeTest.DEFAULT,
+    val customWakeName: String? = null,
+    val customWakeSensitivityLevel: Int? = null,
+    val pendingWakeEnrollment: WakeEnrollmentRequest? = null,
+    val wakeDataError: Boolean = false,
     val wakeTuning: Boolean = false,
+    /** The running conversation in which Muse asks for a name. */
+    val naming: Naming? = null,
+    /** Progress of the on-device training, or null while nothing is being trained. */
+    val trainingPercent: Int? = null,
+    val trainingFailed: Boolean = false,
     val wakeTest: WakeTest? = null,
     val wakeTestSettling: Boolean = false,
     val wakeListeningActive: Boolean = false,
@@ -64,6 +73,8 @@ data class EchoMuseUiState(
     val localCommandStatus: LocalCommandStatus = LocalCommandStatus.NONE,
     val soundEffectActive: Boolean = false,
     val transcriptText: String = "",
+    /** Ranges of user captions within [transcriptText]. */
+    val transcriptUserParts: List<IntRange> = emptyList(),
     val hangupSeconds: Int = 0,
     val pinnedNotice: String = "",
     val nightDimEnabled: Boolean = false,
@@ -84,20 +95,18 @@ data class EchoMuseUiState(
 ) {
     internal fun observeVm(owner: String, vmId: String, suspended: Boolean): EchoMuseUiState {
         if (!isPaired || pairedOwnerKey != owner || linkConnected) return this
-        // Keep the notice until the control link registers, even if the VM is already starting.
         if (suspendedVmId == vmId) return this
         if (!suspended) return copy(suspendedVmId = null)
         return copy(suspendedVmId = vmId, errorSeverity = ErrorSeverity.NONE, errorMessage = "")
     }
 
-    val isSoundEffectPlayingInCall: Boolean
-        get() = callPhase == CallPhase.LISTENING && soundEffectActive
-
-    val shouldShowListeningPrompt: Boolean
-        get() = callPhase == CallPhase.LISTENING && !soundEffectActive && transcriptText.isBlank()
+    /** Names are set by talking with Muse, so they can only change while Muse is reachable. */
+    val canTalkWithMuse: Boolean
+        get() = isPaired && linkConnected && suspendedVmId == null
 
     val effectiveStage: ScreenStage
         get() = when {
+            naming != null -> ScreenStage.STANDBY
             callPhase != CallPhase.IDLE -> ScreenStage.CALL
             setupOverrideStep != null -> ScreenStage.SETUP
             !hasSdkToken || !isPaired -> ScreenStage.SETUP
